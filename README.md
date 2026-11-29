@@ -81,8 +81,8 @@ Flipr uses SQLite in WAL mode, so back up the **whole `data` folder** (it holds 
 ```bash
 docker compose stop && tar czf flipr-backup-$(date +%F).tgz data && docker compose start
 # restore: stop, extract the archive so ./data holds inventory.db and photos/, start
-# update
-git pull && docker compose up -d --build
+# update (pulls from GitHub, rebuilds, restarts)
+./upgrade.sh
 ```
 **Upgrading from an older Flipr:** the first start converts the database automatically (money to cents, many sales per item)
 and keeps your old file next to it as `data/inventory.db.v1.bak` (or `.v2.bak`).
