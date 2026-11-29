@@ -1,0 +1,18 @@
+services:
+  flipr:
+    build: .
+    container_name: flipr
+    restart: unless-stopped
+    # Run as the user that owns ./data (find yours with `id -u` / `id -g`). Defaults to 1000:1000.
+    user: "${FLIPR_UID:-1000}:${FLIPR_GID:-1000}"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data:Z        # database + photos live here - back this folder up. ":Z" is for SELinux hosts (RHEL/Fedora)
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: America/Toronto
+      # Uncomment to require a password (any username). Use HTTPS or a VPN if this is reachable beyond your LAN.
+      # APP_PASSWORD: "change-me"
+      # MAX_UPLOAD_MB: "25"

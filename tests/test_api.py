@@ -1,0 +1,225 @@
+import io
+import os
+
+from PIL import Image
+
+import db
+
+
+def jpeg(size=(60, 40), color="red"):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- items + validation
+def test_create_item_stores_dollars_as_cents(client, make_item):
+    it = make_item(cost="19.99", asking_price="")           # blank string = not provided
+    assert it["cost"] == 19.99 and it["asking_price"] is None
+    assert it["remaining"] == 1 and it["status"] == "acquired"
+
+
+def test_validation_rejects_bad_input(client, laptop):
+    base = {"title": "x", "category_id": laptop["id"]}
+    assert client.post("/api/items", json={**base, "cost": -5}).status_code == 422
+    assert client.post("/api/items", json={**base, "quantity": 0}).status_code == 422
+    assert client.post("/api/items", json={**base, "title": ""}).status_code == 422
+    assert client.post("/api/items", json={**base, "status": "sold"}).status_code == 400
+
+
+def test_condition_must_come_from_condition_list(client, make_item, meta):
+    brand_list = next(l for l in meta["lists"] if l["name"] == "Brand")
+    r = client.post("/api/items", json={"title": "x", "category_id": meta["categories"][0]["id"], "condition_id": brand_list["options"][0]["id"]})
+    assert r.status_code == 400
+
+
+def test_specs_are_sanitized_and_summarised(client, make_item, laptop, meta):
+    brand = next(f for f in laptop["fields"] if f["key"] == "brand")
+    hp = next(o for l in meta["lists"] if l["id"] == brand["list_id"] for o in l["options"] if o["value"] == "HP")
+    it = make_item(specs={"brand": hp["id"], "model": "EliteBook", "battery_health": 92, "bogus": 1})
+    assert "bogus" not in it["specs"]
+    assert it["summary"] == "HP · EliteBook"
+
+
+# ---------------------------------------------------------------- dropdown lists
+def test_add_option_on_the_fly_is_case_insensitive(client, meta):
+    lst = next(l for l in meta["lists"] if l["name"] == "Brand")
+    a = client.post(f"/api/lists/{lst['id']}/options", json={"value": "Framework"}).json()
+    b = client.post(f"/api/lists/{lst['id']}/options", json={"value": "framework"}).json()
+    assert a["id"] == b["id"]
+
+
+def test_option_in_use_cannot_be_deleted_but_can_be_merged(client, make_item, laptop, meta):
+    brand = next(f for f in laptop["fields"] if f["key"] == "brand")
+    lst = next(l for l in meta["lists"] if l["id"] == brand["list_id"])
+    old = client.post(f"/api/lists/{lst['id']}/options", json={"value": "Hewlett-Packard"}).json()
+    new = client.post(f"/api/lists/{lst['id']}/options", json={"value": "HP Inc"}).json()
+    it = make_item(specs={"brand": old["id"]})
+    assert client.delete(f"/api/options/{old['id']}").status_code == 409
+    assert client.post(f"/api/options/{old['id']}/merge", json={"into_id": new["id"]}).status_code == 200
+    assert client.get(f"/api/items/{it['id']}").json()["specs"]["brand"] == new["id"]
+
+
+def test_changing_a_fields_list_is_blocked_while_values_exist(client, make_item, laptop, meta):
+    cpu_list = next(l for l in meta["lists"] if l["name"] == "CPU")
+    # a throwaway category so we don't disturb the others
+    cat = client.post("/api/categories", json={"name": "Gizmo"}).json()
+    f = client.post("/api/fields", json={"label": "Chip", "type": "dropdown", "list_id": cpu_list["id"], "category_ids": [cat["id"]]}).json()
+    opt = client.post(f"/api/lists/{cpu_list['id']}/options", json={"value": "Test CPU"}).json()
+    it = client.post("/api/items", json={"title": "g", "category_id": cat["id"], "specs": {"chip": opt["id"]}}).json()
+    brand_list = next(l for l in meta["lists"] if l["name"] == "Brand")
+    assert client.patch(f"/api/fields/{f['id']}", json={"list_id": brand_list["id"]}).status_code == 409
+    # deleting the field removes its values from items
+    assert client.delete(f"/api/fields/{f['id']}").status_code == 200
+    assert client.get(f"/api/items/{it['id']}").json()["specs"] == {}
+
+
+# ---------------------------------------------------------------- sales, stock and status rules
+def test_fee_and_profit_math_in_cents(client, make_item):
+    it = make_item(cost="19.99", quantity=4)
+    r = client.post(f"/api/items/{it['id']}/sales", json={"quantity": 4, "sold_price": 100, "shipping_charged": 10,
+                    "shipping_cost": 8, "fee_pct": 13, "fee_fixed": 0.3, "platform_id": 1}).json()
+    s = r["sales"][0]
+    assert s["fee_amount"] == 14.60                # (100 + 10) x 13% + 0.30
+    assert s["net_proceeds"] == 87.40              # 110 - 14.60 - 8
+    assert s["profit"] == 7.44                     # 87.40 - 4 x 19.99
+
+
+def test_manual_fee_override(client, make_item):
+    it = make_item()
+    s = client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 100, "fee_pct": 13, "fee_amount": 5}).json()["sales"][0]
+    assert s["fee_amount"] == 5
+
+
+def test_partial_sales_and_status_follow_the_units(client, make_item):
+    it = make_item(quantity=10)
+    r1 = client.post(f"/api/items/{it['id']}/sales", json={"quantity": 4, "sold_price": 100}).json()
+    assert (r1["remaining"], r1["status"]) == (6, "acquired")
+    assert client.post(f"/api/items/{it['id']}/sales", json={"quantity": 7, "sold_price": 1}).status_code == 400   # oversell
+    r2 = client.post(f"/api/items/{it['id']}/sales", json={"quantity": 6, "sold_price": 150, "shipped": True}).json()
+    assert (r2["remaining"], r2["status"]) == (0, "sold")                                                           # one unshipped sale
+    # sold/shipped can't be set by hand, and a sold-out item's status is locked
+    assert client.patch(f"/api/items/{it['id']}", json={"status": "listed"}).status_code == 400
+    assert client.patch(f"/api/items/{it['id']}", json={"quantity": 5}).status_code == 400
+    # deleting a sale puts units back in stock
+    back = client.delete(f"/api/sales/{r2['sales'][1]['id']}").json()
+    assert (back["remaining"], back["status"]) == (6, "ready")
+
+
+def test_editing_a_sale_rechecks_units(client, make_item):
+    it = make_item(quantity=5)
+    sale = client.post(f"/api/items/{it['id']}/sales", json={"quantity": 2, "sold_price": 10}).json()["sales"][0]
+    assert client.put(f"/api/sales/{sale['id']}", json={"quantity": 5, "sold_price": 10}).status_code == 200
+    assert client.put(f"/api/sales/{sale['id']}", json={"quantity": 6, "sold_price": 10}).status_code == 400
+
+
+def test_sold_item_is_not_counted_as_stock(client, make_item):
+    it = make_item(quantity=2)
+    client.post(f"/api/items/{it['id']}/sales", json={"quantity": 2, "sold_price": 50})
+    d = client.get("/api/dashboard").json()
+    assert d["all_time"]["units"] >= 2
+    assert all(i["id"] != it["id"] for i in d["oldest"])
+
+
+def test_missing_cost_is_flagged(client, make_item):
+    it = make_item(cost="")
+    r = client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 50}).json()
+    assert r["missing_cost"] is True
+    assert client.get("/api/dashboard").json()["missing_cost"] >= 1
+
+
+# ---------------------------------------------------------------- listings
+def test_listing_links_must_be_http(client, make_item):
+    it = make_item()
+    assert client.post(f"/api/items/{it['id']}/listings", json={"platform_id": 1, "url": "javascript:alert(1)"}).status_code == 422
+    assert client.post(f"/api/items/{it['id']}/listings", json={"platform_id": 1, "url": "https://ebay.ca/x", "price": 30}).status_code == 200
+    assert client.get(f"/api/items/{it['id']}").json()["status"] == "listed"
+
+
+# ---------------------------------------------------------------- photos
+def test_photo_upload_strips_to_jpeg_and_sets_cover(client, make_item):
+    it = make_item()
+    saved = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg((3000, 2000)), "image/jpeg"))]).json()
+    assert saved[0]["is_cover"] == 1
+    img = Image.open(os.path.join(db.PHOTO_DIR, saved[0]["filename"]))
+    assert max(img.size) == 1600
+
+
+def test_bad_file_in_a_batch_saves_nothing(client, make_item):
+    it = make_item()
+    before = set(os.listdir(db.PHOTO_DIR))
+    r = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg")),
+                                                            ("files", ("b.txt", b"not an image", "text/plain"))])
+    assert r.status_code == 400
+    assert set(os.listdir(db.PHOTO_DIR)) == before
+    assert client.get(f"/api/items/{it['id']}").json()["photos"] == []
+
+
+def test_deleting_item_removes_photo_files(client, make_item):
+    it = make_item()
+    saved = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))]).json()
+    client.delete(f"/api/items/{it['id']}")
+    assert not os.path.exists(os.path.join(db.PHOTO_DIR, saved[0]["filename"]))
+
+
+# ---------------------------------------------------------------- export, auth, health
+def test_csv_has_bom_and_blocks_formulas(client, make_item):
+    make_item(title="=HYPERLINK(\"http://x\")")
+    raw = client.get("/api/export.csv").content
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert b"'=HYPERLINK" in raw
+
+
+def test_password_protects_everything_except_healthz(client, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert client.get("/api/meta").status_code == 401
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/api/meta", auth=("anyone", "s3cret")).status_code == 200
+    assert client.get("/api/meta", auth=("anyone", "wrong")).status_code == 401
+
+
+def test_iphone_heic_photo_is_accepted(client, make_item):
+    import pytest
+    pillow_heif = pytest.importorskip("pillow_heif")
+    pillow_heif.register_heif_opener()
+    buf = io.BytesIO()
+    Image.new("RGB", (80, 60), "blue").save(buf, "HEIF")
+    it = make_item()
+    r = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("IMG_1.HEIC", buf.getvalue(), "image/heic"))])
+    assert r.status_code == 200, r.text
+    assert r.json()[0]["filename"].endswith(".jpg")           # stored as a normal JPEG
+
+
+def test_a_new_field_can_go_to_all_categories_and_is_defined_once(client, meta):
+    f = client.post("/api/fields", json={"label": "Color", "type": "text", "all_categories": True}).json()
+    meta = client.get("/api/meta").json()
+    assert sorted(f["category_ids"]) == sorted(c["id"] for c in meta["categories"])
+    assert all(any(x["id"] == f["id"] for x in c["fields"]) for c in meta["categories"])
+    assert client.post("/api/fields", json={"label": "color", "type": "text"}).status_code == 409   # same name = reuse
+
+
+def test_removing_a_field_from_one_category_keeps_it_elsewhere(client):
+    cats = client.get("/api/meta").json()["categories"][:2]
+    f = client.post("/api/fields", json={"label": "Shelf", "type": "text", "category_ids": [c["id"] for c in cats]}).json()
+    it = client.post("/api/items", json={"title": "x", "category_id": cats[0]["id"], "specs": {f["key"]: "A1"}}).json()
+    assert client.delete(f"/api/categories/{cats[0]['id']}/fields/{f['id']}").status_code == 200
+    assert client.get(f"/api/items/{it['id']}").json()["specs"] == {}
+    lib = next(x for x in client.get("/api/meta").json()["fields"] if x["id"] == f["id"])
+    assert lib["category_ids"] == [cats[1]["id"]]
+
+
+def test_deleting_a_field_removes_it_everywhere(client):
+    cat = client.get("/api/meta").json()["categories"][0]
+    f = client.post("/api/fields", json={"label": "Temp", "type": "text", "all_categories": True}).json()
+    it = client.post("/api/items", json={"title": "y", "category_id": cat["id"], "specs": {f["key"]: "v"}}).json()
+    assert client.get(f"/api/fields/{f['id']}/usage").json() == {"items": 1}
+    assert client.delete(f"/api/fields/{f['id']}").status_code == 200
+    assert client.get(f"/api/items/{it['id']}").json()["specs"] == {}
+    assert all(x["id"] != f["id"] for c in client.get("/api/meta").json()["categories"] for x in c["fields"])
+
+
+def test_new_category_can_copy_another_categorys_fields(client):
+    laptop = next(c for c in client.get("/api/meta").json()["categories"] if c["name"] == "Laptop")
+    new = client.post("/api/categories", json={"name": "Tablet", "copy_from": laptop["id"]}).json()
+    cat = next(c for c in client.get("/api/meta").json()["categories"] if c["id"] == new["id"])
+    assert [f["id"] for f in cat["fields"]] == [f["id"] for f in laptop["fields"]]
