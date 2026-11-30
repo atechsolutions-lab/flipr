@@ -8,6 +8,7 @@ calculation. Responsive: works on desktop and phone.
 - One shared library of fields (like spreadsheet columns) that any category can show: create a field once, tick the categories that use it
 - Dynamic dropdowns: type to search, or **+ Add** a new option on the spot
 - Manage lists: rename, archive, merge duplicates, reorder (Settings)
+- Settings → Data: download / restore a full backup (database + photos), export CSV, and import items from a CSV (map the columns, check, then import)
 - Photos per item (camera/gallery on phone incl. iPhone HEIC, drag & drop on desktop), cover photo, lightbox
 - Listings per platform (eBay.ca, Facebook, …) with links
 - **Partial-quantity sales:** sell 4 of 10 RAM sticks now and the rest later; stock and status follow automatically
@@ -66,7 +67,8 @@ Data goes to `./data` (override with the `DATA_DIR` environment variable).
 ## First-time setup in the app
 1. **Settings → Platforms & fees:** the defaults (eBay.ca 13% + $0.30, Facebook 0%) are placeholders — set your real rates.
 2. **Settings → Catalog → Fields:** add fields once and tick which categories use them. **Catalog → Categories:** order them, mark "in title", or start a new category by copying another.
-3. **Settings → Catalog → Dropdown lists:** pre-load brands, CPUs, etc., or just add them as you enter items.
+3. **Settings → Data → Import from CSV:** moving from a spreadsheet? Save it as CSV, map the columns, press *Check*, then *Import*. Create your categories (and the fields they need) first.
+4. **Settings → Catalog → Dropdown lists:** pre-load brands, CPUs, etc., or just add them as you enter items.
 4. Add your first item with **＋ Add item**.
 
 ## How stock and money work
@@ -104,8 +106,9 @@ Interactive API docs are available at `/docs`.
 ```
 main.py          FastAPI app: JSON API + serves the UI
 schemas.py       request validation (pydantic)
-db.py            SQLite schema, migrations (v1→v3), connection helper, first-run seed data
+db.py            SQLite schema, migrations (v1→v5), connection helper, first-run seed data
 money.py         dollars <-> cents helpers
+csv_import.py      CSV parsing helpers for the importer
 static/          index.html, style.css, app.js (inventory/item/sales/dashboard), settings.js, manifest + icons
 tests/           pytest suite
 data/            runtime data (git-ignored)

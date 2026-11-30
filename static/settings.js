@@ -354,7 +354,111 @@ async function dataTab(body) {
     h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
     h('p', {}, h('a', { class: 'btn', href: '/api/backup.zip' }, icon('download'), 'Download backup (database + photos)')),
     h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')),
+    importCard(),
     restoreCard());
+}
+
+/* Import items from a CSV: choose a file, check the column choices, run a dry-run "Check", then Import. */
+function importCard() {
+  const card = h('div', { class: 'card' }, h('h2', {}, 'Import from CSV'));
+  const intro = h('p', { class: 'muted' }, 'Bring in items from an old spreadsheet (save it as CSV first) or from Flipr\'s own CSV export. '
+    + 'You choose what each column means, run a check, and only then import. Sold items and sales are not imported; rows already in Flipr (same title and serial) are skipped.');
+  const fileInput = h('input', { type: 'file', accept: '.csv,text/csv,text/plain', hidden: true, onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) start(f); } });
+  const pickBtn = h('button', { onclick: () => fileInput.click() }, icon('upload'), 'Choose CSV file…');
+  const work = h('div', {});
+  card.append(intro, h('p', {}, pickBtn, fileInput), work);
+
+  async function start(file) {
+    work.replaceChildren(h('p', { class: 'muted' }, 'Reading the file…'));
+    let pv;
+    try {
+      const fd = new FormData(); fd.append('file', file);
+      const res = await fetch('/api/import/preview', { method: 'POST', body: fd });
+      if (!res.ok) throw new Error(await errorText(res));
+      pv = await res.json();
+    } catch (err) { work.replaceChildren(); toast(err.message, true); return; }
+    showMapping(file, pv);
+  }
+
+  function showMapping(file, pv) {
+    const mapping = pv.suggested.slice();
+    const sel = [];                                          // one <select> per column
+    const result = h('div', { 'aria-live': 'polite' });
+    const importBtn = h('button', { class: 'primary', disabled: true }, icon('download'), 'Import');
+    const checkBtn = h('button', {}, 'Check');
+    const defCat = h('select', { 'aria-label': 'Category for rows without one', onchange: () => invalidate() },
+      h('option', { value: '' }, 'None (rows need a category column)'), pv.categories.map((c) => h('option', { value: c.id }, c.name)));
+    const groups = ['Item', 'Field'].map((g) => h('optgroup', { label: g === 'Item' ? 'Item details' : 'Custom fields' },
+      pv.targets.filter((t) => t.group === g).map((t) => h('option', { value: t.key }, t.label))));
+    const rows = pv.headers.map((name, i) => {
+      const s = h('select', { 'aria-label': `What column "${name}" is`, onchange: (e) => { mapping[i] = e.target.value; invalidate(); } },
+        h('option', { value: '' }, "Don't import"), groups.map((g) => g.cloneNode(true)));
+      s.value = mapping[i];
+      sel.push(s);
+      return h('tr', {}, h('td', {}, name || '(no name)'), h('td', { class: 'muted' }, pv.sample.map((r) => r[i]).filter(Boolean).slice(0, 2).join(' · ')), h('td', {}, s));
+    });
+
+    function invalidate() { importBtn.disabled = true; importBtn.replaceChildren(icon('download'), 'Import'); result.replaceChildren(); }
+
+    async function send(dry) {
+      const fd = new FormData();
+      fd.append('file', file); fd.append('mapping', JSON.stringify(mapping));
+      fd.append('default_category_id', defCat.value); fd.append('dry_run', dry ? '1' : '0');
+      const res = await fetch('/api/import', { method: 'POST', body: fd });
+      if (!res.ok) throw new Error(await errorText(res));
+      return res.json();
+    }
+    checkBtn.onclick = async () => {
+      checkBtn.disabled = true;
+      try {
+        const r = await send(true);
+        result.replaceChildren();
+        renderReport(r, result);
+        importBtn.disabled = r.imported === 0;
+        importBtn.replaceChildren(icon('download'), `Import ${r.imported} item${r.imported === 1 ? '' : 's'}`);
+      } catch (err) { invalidate(); toast(err.message, true); }
+      checkBtn.disabled = false;
+    };
+    importBtn.onclick = async () => {
+      importBtn.disabled = true; checkBtn.disabled = true;
+      try {
+        const r = await send(false);
+        S.meta = null;                                       // new dropdown choices may have been added
+        work.replaceChildren(h('p', { class: 'good' }, `Imported ${r.imported} item${r.imported === 1 ? '' : 's'}. `, h('a', { href: '#/inventory' }, 'Open inventory')));
+        renderReport(Object.assign({}, r, { dry_run: false }), work);
+        toast(`Imported ${r.imported} items`);
+      } catch (err) { checkBtn.disabled = false; toast(err.message, true); }
+    };
+
+    work.replaceChildren(
+      h('p', {}, `${pv.row_count} row${pv.row_count === 1 ? '' : 's'} found. Tell Flipr what each column is:`),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Column in your file'), h('th', {}, 'Examples'), h('th', {}, 'Import as'))), h('tbody', {}, rows)),
+      h('label', { class: 'f mt' }, 'Category for rows that have none', defCat),
+      h('p', { class: 'muted' }, 'Dates: YYYY-MM-DD, or month first (3/4/2026 = March 4). Categories must already exist (Settings → Catalog). Values for fields a category does not show are left out.'),
+      h('p', { class: 'row-actions' }, checkBtn, importBtn), result);
+  }
+
+  function renderReport(r, into) {
+    const line = (text, cls) => h('li', { class: cls || '' }, text);
+    const list = h('ul', {});
+    list.append(line(`${r.dry_run ? 'Ready to import' : 'Imported'}: ${r.imported} of ${r.total} rows`, r.imported ? 'good' : 'bad'));
+    if (r.duplicate_count) list.append(line(`Already in Flipr, skipped: ${r.duplicate_count}`));
+    if (r.skipped_sold) list.append(line(`Sold / shipped rows, skipped: ${r.skipped_sold}`));
+    if (r.created_options) list.append(line(`New dropdown choices ${r.dry_run ? 'that will be' : ''} added: ${r.created_options}`));
+    if (r.ignored_values) list.append(line(`Field values left out (the category does not show that field): ${r.ignored_values}`));
+    const unknownStatus = Object.keys(r.unknown_statuses);
+    if (unknownStatus.length) list.append(line(`Unrecognised status (${unknownStatus.join(', ')}) — those rows get the default status`));
+    const unknownCats = Object.keys(r.unknown_categories);
+    if (unknownCats.length) list.append(line(`Create these categories first, then check again: ${unknownCats.join(', ')}`, 'bad'));
+    if (r.error_count) {
+      list.append(line(`Rows with problems (not imported): ${r.error_count}`, 'bad'));
+      const shown = r.errors.map((e) => h('li', {}, `Row ${e.row}: ${e.message}`));
+      if (r.error_count > r.errors.length) shown.push(h('li', { class: 'muted' }, `…and ${r.error_count - r.errors.length} more`));
+      list.append(h('ul', {}, shown));
+    }
+    into.append(list);
+  }
+  return card;
 }
 
 /* Restore: pick a backup zip, confirm, upload. The server keeps a safety copy of today's data first. */

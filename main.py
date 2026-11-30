@@ -21,12 +21,14 @@ import zipfile
 from base64 import b64decode
 from datetime import date, datetime, timezone
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from PIL import Image, ImageOps
+from pydantic import ValidationError
 
+import csv_import as ci
 import db
 import schemas as sc
 from money import percent_of, to_cents, to_dollars
@@ -589,17 +591,22 @@ def sync_status(conn, item_id):
     conn.execute("UPDATE items SET status=?, updated_at=? WHERE id=?", (status, now(), item_id))
 
 
+def insert_item(conn, body: sc.ItemCreate):
+    """Validate and insert one new item; returns its id. Shared by the item form and the CSV import."""
+    if body.status not in db.MANUAL_STATUSES:
+        raise HTTPException(400, "New items can only be Acquired, Ready, Listed or Removed. Sold is set by recording a sale.")
+    v = build_item(conn, body.model_dump())
+    v["status"] = body.status
+    touch_options(conn, v["specs"], v["condition_id"])
+    v["specs"] = json.dumps(v["specs"])
+    cur = conn.execute(f"INSERT INTO items ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", list(v.values()))
+    return cur.lastrowid
+
+
 @app.post("/api/items")
 def create_item(body: sc.ItemCreate):
     with db.session() as conn:
-        if body.status not in db.MANUAL_STATUSES:
-            raise HTTPException(400, "New items can only be Acquired, Ready, Listed or Removed. Sold is set by recording a sale.")
-        v = build_item(conn, body.model_dump())
-        v["status"] = body.status
-        touch_options(conn, v["specs"], v["condition_id"])
-        v["specs"] = json.dumps(v["specs"])
-        cur = conn.execute(f"INSERT INTO items ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", list(v.values()))
-        return load_items(conn, cur.lastrowid)[0]
+        return load_items(conn, insert_item(conn, body))[0]
 
 
 @app.patch("/api/items/{item_id}")
@@ -1038,6 +1045,191 @@ def data_info():
         counts = {t: one(conn, f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("items", "sales", "photos")}
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     return {"schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
+
+
+# ------------------------------------------------------------------ CSV import (Settings > Data)
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
+BASE_TARGETS = [("title", "Title"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
+                ("quantity", "Quantity"), ("cost", "Cost each"), ("asking_price", "Asking price each"),
+                ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
+                ("date_acquired", "Date acquired"), ("notes", "Notes")]
+MAX_REPORTED = 50                                              # per-row problems listed in the report; the rest are only counted
+
+
+def import_targets(conn):
+    """Everything a CSV column can be mapped to: the built-in item columns plus every custom field."""
+    fields = rows(conn, "SELECT id, label FROM fields ORDER BY label")
+    return ([{"key": k, "label": label, "group": "Item"} for k, label in BASE_TARGETS]
+            + [{"key": f"field:{f['id']}", "label": f["label"], "group": "Field"} for f in fields])
+
+
+def read_csv_upload(upload):
+    data = upload.file.read(MAX_IMPORT_BYTES + 1)
+    if len(data) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, f"The file is larger than {MAX_IMPORT_BYTES // 1024 // 1024} MB.")
+    try:
+        return ci.read_csv(data)
+    except ci.CsvError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/import/preview")
+def import_preview(file: UploadFile = File(...)):
+    """Read the file and suggest which column is which. Nothing is saved."""
+    headers, data = read_csv_upload(file)
+    with db.session() as conn:
+        targets = import_targets(conn)
+        categories = rows(conn, "SELECT id, name FROM categories ORDER BY sort, name")
+    labels = {t["key"]: t["label"] for t in targets if t["group"] == "Field"}
+    return {"headers": headers, "row_count": len(data), "sample": data[:3], "targets": targets, "categories": categories,
+            "suggested": ci.suggest_mapping(headers, labels)}
+
+
+def option_id(conn, list_id, value, made):
+    """The option with this text in a dropdown list (any case); added if it does not exist yet. made[0] counts additions."""
+    if len(value) > 100:
+        raise ci.CsvError(f"'{value[:30]}...' is too long for a dropdown choice (100 characters max)")
+    found = one(conn, "SELECT id, archived FROM list_options WHERE list_id=? AND value=?", (list_id, value))
+    if found:
+        if found["archived"]:
+            conn.execute("UPDATE list_options SET archived=0 WHERE id=?", (found["id"],))
+        return found["id"]
+    last = conn.execute("SELECT COALESCE(MAX(sort), -1) FROM list_options WHERE list_id=?", (list_id,)).fetchone()[0]
+    made[0] += 1
+    return conn.execute("INSERT INTO list_options (list_id, value, sort) VALUES (?,?,?)", (list_id, value, last + 1)).lastrowid
+
+
+def run_import(conn, data, mapping, default_category_id):
+    """Insert every usable row (the caller commits, or rolls back for a dry run). Returns the report."""
+    targets = {t["key"] for t in import_targets(conn)}
+    seen = set()
+    for t in mapping:
+        if t and t not in targets:
+            raise HTTPException(400, f"Unknown import column type: {t}")
+        if t and t in seen:
+            raise HTTPException(400, "Two columns are set to the same thing. Each can be used once.")
+        seen.add(t)
+    if "title" not in seen:
+        raise HTTPException(400, "Choose which column is the Title.")
+    col = {t: i for i, t in enumerate(mapping) if t}
+
+    categories = {c["name"].lower(): c["id"] for c in rows(conn, "SELECT id, name FROM categories")}
+    if default_category_id is not None:
+        need(conn, "SELECT id FROM categories WHERE id=?", (default_category_id,), "Category")
+    cat_fields = {}                                            # category id -> {field id: field row}
+    for f in rows(conn, CAT_FIELDS_SQL):
+        cat_fields.setdefault(f["category_id"], {})[f["id"]] = f
+    cond_list = one(conn, "SELECT id FROM lists WHERE name='Condition'")
+    existing = {(r["title"].lower(), (r["serial"] or "").lower()) for r in rows(conn, "SELECT title, serial FROM items")}
+    default_status = get_settings(conn)["default_status"]
+    made = [0]                                                 # dropdown choices added on the fly
+
+    report = {"total": 0, "imported": 0, "duplicates": [], "duplicate_count": 0, "skipped_sold": 0, "errors": [], "error_count": 0,
+              "unknown_categories": {}, "unknown_statuses": {}, "ignored_values": 0, "created_options": 0}
+
+    def problem(n, message):
+        report["error_count"] += 1
+        if len(report["errors"]) < MAX_REPORTED:
+            report["errors"].append({"row": n, "message": message})
+
+    for n, raw in enumerate(data, start=2):                    # n = the row's line number in the spreadsheet
+        report["total"] += 1
+        cell = lambda t: ci.clean_cell(raw[col[t]]) if t in col else ""
+        try:
+            title = cell("title")
+            if not title:
+                raise ci.CsvError("Title is empty")
+            name = cell("category")
+            if name:
+                category_id = categories.get(name.lower())
+                if category_id is None:
+                    report["unknown_categories"][name] = report["unknown_categories"].get(name, 0) + 1
+                    raise ci.CsvError(f"Category '{name}' does not exist")
+            elif default_category_id is not None:
+                category_id = default_category_id
+            else:
+                raise ci.CsvError("No category on this row and no default category chosen")
+
+            status = cell("status").lower()
+            if status in ("sold", "shipped"):                  # sales are not imported, and sold/shipped cannot be set by hand
+                report["skipped_sold"] += 1
+                continue
+            if status not in db.MANUAL_STATUSES:
+                if status:
+                    report["unknown_statuses"][status] = report["unknown_statuses"].get(status, 0) + 1
+                status = default_status
+
+            condition_id = None
+            if cell("condition") and cond_list:
+                condition_id = option_id(conn, cond_list["id"], cell("condition"), made)
+
+            specs = {}
+            for target, i in col.items():
+                if not target.startswith("field:") or not ci.clean_cell(raw[i]):
+                    continue
+                field = cat_fields.get(category_id, {}).get(int(target[6:]))
+                if field is None:                              # this category does not show that field, so the value has nowhere to go
+                    report["ignored_values"] += 1
+                    continue
+                value, label = ci.clean_cell(raw[i]), field["label"]
+                if field["type"] == "dropdown":
+                    specs[field["key"]] = option_id(conn, field["list_id"], value, made)
+                elif field["type"] == "number":
+                    specs[field["key"]] = float(ci.parse_number(value, label))
+                elif field["type"] == "yesno":
+                    specs[field["key"]] = ci.parse_yesno(value, label)
+                else:
+                    specs[field["key"]] = value[:300]
+
+            serial = cell("serial")
+            if (title.lower(), serial.lower()) in existing:    # already in Flipr (same title + serial): skip, so re-importing is safe
+                report["duplicate_count"] += 1
+                if len(report["duplicates"]) < MAX_REPORTED:
+                    report["duplicates"].append({"row": n, "title": title})
+                continue
+
+            body = sc.ItemCreate(
+                title=title, category_id=category_id, status=status, condition_id=condition_id,
+                cost=ci.parse_number(cell("cost"), "Cost"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
+                min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=ci.parse_int(cell("quantity"), "Quantity") or 1,
+                serial=serial, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),
+                specs=specs)
+            insert_item(conn, body)
+            report["imported"] += 1
+        except ci.CsvError as e:
+            problem(n, str(e))
+        except ValidationError as e:
+            problem(n, "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()))
+        except HTTPException as e:
+            problem(n, str(e.detail))
+    report["created_options"] = made[0]
+    return report
+
+
+@app.post("/api/import")
+def import_csv(file: UploadFile = File(...), mapping: str = Form(...), default_category_id: str = Form(""), dry_run: str = Form("1")):
+    """Import items from a CSV. mapping = JSON list with one target per column ('' = skip). dry_run=1 only reports what would happen."""
+    headers, data = read_csv_upload(file)
+    try:
+        mapping_list = json.loads(mapping)
+        assert isinstance(mapping_list, list) and all(isinstance(m, str) for m in mapping_list) and len(mapping_list) == len(headers)
+    except (ValueError, AssertionError):
+        raise HTTPException(400, "The column choices do not match the file. Choose the file again.")
+    try:
+        default_cat = int(default_category_id) if default_category_id else None
+    except ValueError:
+        raise HTTPException(400, "Invalid default category")
+    dry = dry_run != "0"
+    conn = db.connect()
+    try:
+        report = run_import(conn, data, mapping_list, default_cat)
+        conn.rollback() if dry else conn.commit()              # a dry run does the real work, then undoes it, so the numbers are exact
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return dict(report, dry_run=dry)
 
 
 def build_backup(folder):
