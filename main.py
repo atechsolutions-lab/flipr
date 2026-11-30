@@ -12,13 +12,18 @@ import json
 import mimetypes
 import os
 import secrets
+import shutil
+import sqlite3
+import tempfile
 import uuid
+import zipfile
 from base64 import b64decode
 from datetime import date, datetime, timezone
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from PIL import Image, ImageOps
 
 import db
@@ -975,6 +980,35 @@ def export_csv():
     # utf-8-sig: the BOM makes Excel read accents (é, ç) correctly
     return Response(("﻿" + out.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="flipr-export.csv"'})
+
+
+@app.get("/api/backup.zip")
+def backup_zip():
+    """Download a full backup: a consistent copy of the database plus every photo, in one zip."""
+    tmp = tempfile.mkdtemp(prefix="flipr-backup-")
+    try:
+        # sqlite's backup API gives a consistent snapshot even while the app is writing (plain file copy could not).
+        snap = os.path.join(tmp, "inventory.db")
+        src = db.connect()
+        dst = sqlite3.connect(snap)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        zip_path = os.path.join(tmp, "backup.zip")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(snap, "inventory.db")
+            for name in sorted(os.listdir(db.PHOTO_DIR)):
+                full = os.path.join(db.PHOTO_DIR, name)
+                if os.path.isfile(full):
+                    z.write(full, "photos/" + name, compress_type=zipfile.ZIP_STORED)   # photos are already compressed
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    return FileResponse(zip_path, media_type="application/zip", filename=f"flipr-backup-{stamp}.zip",
+                        background=BackgroundTask(shutil.rmtree, tmp, True))     # delete the temp folder after sending
 
 
 # ------------------------------------------------------------------ static UI + photos

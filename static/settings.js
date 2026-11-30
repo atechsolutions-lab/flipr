@@ -255,5 +255,6 @@ function platformsTab(body) {
 function dataTab(body) {
   body.append(h('div', { class: 'card' }, h('h2', {}, 'Data'),
     h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
-    h('p', { class: 'muted' }, 'Backup: everything (database + photos) lives in the data folder / Docker volume. Copy that folder to back it up.')));
+    h('p', {}, h('a', { class: 'btn', href: '/api/backup.zip' }, icon('download'), 'Download backup (database + photos)')),
+    h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')));
 }

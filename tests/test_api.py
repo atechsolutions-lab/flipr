@@ -170,6 +170,31 @@ def test_csv_has_bom_and_blocks_formulas(client, make_item):
     assert b"'=HYPERLINK" in raw
 
 
+def test_backup_zip_has_database_and_photos(client, make_item):
+    import sqlite3
+    import tempfile
+    import zipfile
+    it = make_item(title="Backup me")
+    saved = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))]).json()
+    r = client.get("/api/backup.zip")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/zip"
+    assert "flipr-backup-" in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert "photos/" + saved[0]["filename"] in z.namelist()
+    with tempfile.TemporaryDirectory() as d:          # the snapshot must be a real, readable database containing our item
+        z.extract("inventory.db", d)
+        conn = sqlite3.connect(os.path.join(d, "inventory.db"))
+        assert conn.execute("SELECT COUNT(*) FROM items WHERE title = 'Backup me'").fetchone()[0] == 1
+        conn.close()
+
+
+def test_backup_requires_password(client, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert client.get("/api/backup.zip").status_code == 401
+    assert client.get("/api/backup.zip", auth=("anyone", "s3cret")).status_code == 200
+
+
 def test_password_protects_everything_except_healthz(client, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", "s3cret")
     assert client.get("/api/meta").status_code == 401
