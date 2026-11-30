@@ -1,16 +1,17 @@
 /* Settings: dropdown lists, categories + their fields, platform fees, data export. */
 'use strict';
 
-let settingsTab = 'lists';
+let settingsTab = 'categories';
 const pick = { list: null, category: null };     // what is selected in each tab
 
 async function viewSettings(main) {
   await loadMeta();                              // always show fresh data here
   const body = h('div', {});
-  const tabs = [['lists', 'Dropdown lists'], ['fields', 'Fields'], ['categories', 'Categories'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
-  const bar = h('div', { class: 'tabs' }, tabs.map(([k, label]) => h('button', {
+  const tabs = [['categories', 'Categories & fields'], ['lists', 'Dropdown lists'], ['fields', 'All fields'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
+  const bar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label]) => h('button', {
+    role: 'tab', 'aria-selected': k === settingsTab ? 'true' : 'false',
     class: k === settingsTab ? 'active' : '', onclick: () => { settingsTab = k; route(); } }, label)));
-  main.append(h('div', { class: 'bar' }, h('h1', {}, 'Settings')), bar, body);
+  main.append(pageHeader('Settings'), bar, body);
   if (settingsTab === 'lists') await listsTab(body);
   else if (settingsTab === 'fields') fieldsTab(body);
   else if (settingsTab === 'categories') categoriesTab(body);
@@ -28,32 +29,31 @@ async function listsTab(body) {
   const picker = h('div', { class: 'card listpick' },
     lists.map((l) => h('button', { class: l.id === pick.list ? 'active' : '', onclick: () => { pick.list = l.id; route(); } },
       `${l.name} (${l.options.filter((o) => !o.archived).length})`)),
-    h('button', { class: 'primary', style: 'margin-top:.5rem', onclick: () => {
+    h('button', { class: 'primary mt', onclick: () => {
       const name = h('input', { type: 'text', placeholder: 'e.g. Keyboard layout' });
-      modal('New list', name, [{ label: 'Create', primary: true, run: async () => {
+      modal('New list', field('List name', name), [{ label: 'Create', primary: true, run: async () => {
         const l = await guard(() => api('POST', '/api/lists', { name: name.value })); if (!l) return false; pick.list = l.id; route(); } }]);
-      name.focus();
-    } }, '+ New list'));
+    } }, icon('plus'), 'New list'));
 
   const detail = h('div', { class: 'card' });
   if (cur) {
     const all = sortedOptions(cur, true);
-    const newOpt = h('input', { type: 'text', placeholder: 'Add an option and press Enter…', onkeydown: async (e) => {
+    const newOpt = h('input', { type: 'text', class: 'mb', 'aria-label': 'New option', placeholder: 'Add an option and press Enter…', onkeydown: async (e) => {
       if (e.key !== 'Enter' || !e.target.value.trim()) return;
       await guard(() => api('POST', `/api/lists/${cur.id}/options`, { value: e.target.value })); route(); } });
     detail.append(
       h('div', { class: 'bar' },
-        h('h2', { class: 'grow', style: 'margin:0' }, cur.name),
+        h('h2', { class: 'grow' }, cur.name),
         h('label', { class: 'f check', title: 'Manual = you set the order (RAM sizes). Off = A–Z / 1–10.' },
           h('input', { type: 'checkbox', checked: !!cur.manual, onchange: (e) => guard(async () => { await api('PATCH', `/api/lists/${cur.id}`, { manual: e.target.checked }); route(); }) }), 'Manual order'),
         h('button', { onclick: () => {
           const name = h('input', { type: 'text', value: cur.name });
-          modal('Rename list', name, [{ label: 'Save', primary: true, run: async () => { const r = await guard(() => api('PATCH', `/api/lists/${cur.id}`, { name: name.value })); if (!r) return false; route(); } }]);
+          modal('Rename list', field('List name', name), [{ label: 'Save', primary: true, run: async () => { const r = await guard(() => api('PATCH', `/api/lists/${cur.id}`, { name: name.value })); if (!r) return false; route(); } }]);
         } }, 'Rename'),
-        h('button', { class: 'danger', onclick: async () => { if (!confirm(`Delete the list "${cur.name}"?`)) return;
-          const r = await guard(() => api('DELETE', `/api/lists/${cur.id}`)); if (r) route(); } }, 'Delete')),
-      newOpt, h('div', { style: 'height:.6rem' }),
-      all.length ? '' : h('div', { class: 'muted' }, 'No options yet.'),
+        h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete the list "${cur.name}"?`, 'Delete list?'))) return;
+          const r = await guard(() => api('DELETE', `/api/lists/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
+      newOpt,
+      all.length ? '' : emptyState('No options yet.'),
       all.map((o, n) => {
         const count = usage[o.id] || 0;
         const move = (dir) => guard(async () => {
@@ -64,24 +64,25 @@ async function listsTab(body) {
         return h('div', { class: 'optrow' + (o.archived ? ' arch' : '') },
           h('input', { type: 'text', value: o.value, onchange: async (e) => {
             const r = await guard(() => api('PATCH', `/api/options/${o.id}`, { value: e.target.value })); if (!r) e.target.value = o.value; else toast('Renamed'); } }),
-          h('span', { class: 'muted', style: 'white-space:nowrap' }, count ? `${count} item${count > 1 ? 's' : ''}` : 'unused'),
+          h('span', { class: 'muted nowrap' }, count ? `${count} item${count > 1 ? 's' : ''}` : 'unused'),
           h('div', { class: 'row-actions' },
-            cur.manual ? [h('button', { class: 'small', onclick: () => move(-1) }, '↑'), h('button', { class: 'small', onclick: () => move(1) }, '↓')] : null,
+            cur.manual ? [h('button', { class: 'small icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => move(-1) }, icon('up')), h('button', { class: 'small icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => move(1) }, icon('down'))] : null,
             h('button', { class: 'small', onclick: () => guard(async () => { await api('PATCH', `/api/options/${o.id}`, { archived: !o.archived }); route(); }) }, o.archived ? 'Restore' : 'Archive'),
             h('button', { class: 'small', disabled: all.length < 2, onclick: () => {
               const sel = h('select', {}, all.filter((x) => x.id !== o.id).map((x) => h('option', { value: x.id }, x.value)));
               modal(`Merge “${o.value}” into…`, h('div', {}, h('p', { class: 'muted' }, 'Every item using this option will switch to the one you pick, then this option is removed.'), sel),
                 [{ label: 'Merge', primary: true, run: async () => { const r = await guard(() => api('POST', `/api/options/${o.id}/merge`, { into_id: Number(sel.value) })); if (!r) return false; toast('Merged'); route(); } }]);
             } }, 'Merge'),
-            h('button', { class: 'small danger', disabled: count > 0, title: count ? 'In use - archive or merge instead' : 'Delete', onclick: async () => {
-              const r = await guard(() => api('DELETE', `/api/options/${o.id}`)); if (r) route(); } }, '✕')));
+            h('button', { class: 'small danger icon', 'aria-label': 'Delete option', disabled: count > 0, title: count ? 'In use - archive or merge instead' : 'Delete', onclick: async () => {
+              const r = await guard(() => api('DELETE', `/api/options/${o.id}`)); if (r) route(); } }, icon('trash'))));
       }));
   }
   body.append(h('div', { class: 'split' }, picker, detail));
 }
 
 /* ---------------------------------------------------------------- shared field library (the "columns") */
-const TYPE_LABELS = { dropdown: 'Dropdown (add options as you go)', text: 'Free text', number: 'Number', yesno: 'Yes / No' };
+const TYPE_LABELS = { dropdown: 'Dropdown (pick from a list)', text: 'Free text', number: 'Number', yesno: 'Yes / No' };
+const TYPE_NAMES = { dropdown: 'Dropdown', text: 'Text', number: 'Number', yesno: 'Yes / No' };
 
 function fieldListSelect(selected, onchange, blankLabel) {
   return h('select', { value: selected ?? '', onchange },
@@ -102,17 +103,17 @@ function fieldsTab(body) {
           const on = e.target.checked;
           if (!on) {
             const used = (await api('GET', `/api/fields/${f.id}/usage`)).items;
-            if (used && !confirm(`Hide “${f.label}” in ${c.name}? Values saved on this category's items for it will be cleared.`)) { e.target.checked = true; return; }
+            if (used && !(await confirmModal(`Hide “${f.label}” in ${c.name}? Values saved on this category's items for it will be cleared.`, { title: 'Hide field?', confirmLabel: 'Hide', danger: true }))) { e.target.checked = true; return; }
           }
           const r = await guard(() => api(on ? 'PUT' : 'DELETE', `/api/categories/${c.id}/fields/${f.id}`, on ? {} : undefined));
           if (!r) e.target.checked = !on; else { toast('Saved'); await loadMeta(); f.category_ids = S.meta.fields.find((x) => x.id === f.id).category_ids; }
         } }))),
-      h('td', { class: 'row-actions' },
+      h('td', {}, h('div', { class: 'row-actions' },
         h('button', { class: 'small', title: 'Show in every category', onclick: () => guard(async () => { await api('POST', `/api/fields/${f.id}/apply-all`); route(); }) }, 'All'),
-        h('button', { class: 'small danger', title: 'Delete everywhere', onclick: async () => {
+        h('button', { class: 'small danger icon', title: 'Delete everywhere', 'aria-label': 'Delete field everywhere', onclick: async () => {
           const used = (await api('GET', `/api/fields/${f.id}/usage`)).items;
-          if (!confirm(`Delete “${f.label}” from every category?${used ? ` Values saved on ${used} item(s) will be erased.` : ''}`)) return;
-          const r = await guard(() => api('DELETE', `/api/fields/${f.id}`)); if (r) route(); } }, '✕'))))
+          if (!(await confirmDelete(`Delete “${f.label}” from every category?${used ? ` Values saved on ${used} item(s) will be erased.` : ''}`, 'Delete field?'))) return;
+          const r = await guard(() => api('DELETE', `/api/fields/${f.id}`)); if (r) route(); } }, icon('trash'))))))
       : h('tr', {}, h('td', { colspan: cats.length + 3, class: 'muted' }, 'No fields yet.'))));
 
   const label = h('input', { type: 'text', placeholder: 'Field name, e.g. Color' });
@@ -126,16 +127,52 @@ function fieldsTab(body) {
     h('p', { class: 'muted' }, 'A field is created once and can be shown in as many categories as you like — like a column in a spreadsheet.'),
     h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Name', label), h('label', { class: 'f' }, 'Type', type), listRow,
       h('label', { class: 'f check' }, inTitle, 'Use in auto title')),
-    h('div', { class: 'chips', style: 'margin:.6rem 0' }, boxes.map(({ c, box }) => h('label', { class: 'f check' }, box, c.name))),
+    h('div', { class: 'chips my' }, boxes.map(({ c, box }) => h('label', { class: 'f check' }, box, c.name))),
     h('button', { class: 'primary', onclick: () => guard(async () => {
       await api('POST', '/api/fields', { label: label.value, type: type.value, list_id: list.value ? Number(list.value) : null,
         in_title: inTitle.checked, category_ids: boxes.filter((b) => b.box.checked).map((b) => b.c.id) });
-      toast('Field added'); route(); }) }, '+ Add field'));
+      toast('Field added'); route(); }) }, icon('plus'), 'Add field'));
   body.append(h('div', { class: 'card matrix-wrap' }, h('h2', {}, 'Fields'),
-    h('p', { class: 'muted' }, 'Tick a box to show a field in that category. Renaming here renames it everywhere.'), matrix), form);
+    h('p', { class: 'muted' }, 'Every field you have created, and which categories show it. To add a field to one category, use Categories & fields.'), matrix), form);
 }
 
 /* ---------------------------------------------------------------- categories */
+/* Add-a-field form for one category: name, type and - for dropdowns - the options, all in one step. */
+function addFieldForm(cur) {
+  const label = h('input', { type: 'text', placeholder: 'e.g. Color', maxlength: '60' });
+  const type = h('select', {}, S.meta.field_types.map((t) => h('option', { value: t }, TYPE_LABELS[t])));
+  const useList = fieldListSelect(null, () => sync(), 'A new list (type the options below)');
+  const opts = h('textarea', { placeholder: 'Black\nSilver\nBlue' });
+  const optsLabel = field('Options - one per line (you can add more later)', opts, 'wide');
+  const extra = h('div', { class: 'grid mt', hidden: true }, field('Options come from', useList), optsLabel);
+  const inTitle = h('input', { type: 'checkbox' });
+  const sync = () => { extra.hidden = type.value !== 'dropdown'; optsLabel.hidden = !!useList.value; };
+  type.addEventListener('change', sync);
+
+  const add = () => guard(async () => {
+    const f = await api('POST', '/api/fields', { label: label.value, type: type.value, list_id: useList.value ? Number(useList.value) : null,
+      in_title: inTitle.checked, category_ids: [cur.id] });
+    // a brand-new dropdown list starts with the options typed above
+    const lines = type.value === 'dropdown' && !useList.value ? [...new Set(opts.value.split('\n').map((x) => x.trim()).filter(Boolean))] : [];
+    let failed = 0;
+    for (const v of lines) { try { await api('POST', `/api/lists/${f.list_id}/options`, { value: v }); } catch (e) { failed++; } }
+    toast(failed ? `Field added, but ${failed} option(s) could not be added` : 'Field added', failed > 0);
+    route();
+  });
+  label.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+
+  const spare = S.meta.fields.filter((f) => !f.category_ids.includes(cur.id));
+  const reuse = h('select', { 'aria-label': 'Existing field' }, spare.map((f) => h('option', { value: f.id }, f.label)));
+  return h('div', { class: 'card' }, h('h2', {}, `Add a field to ${cur.name}`),
+    h('div', { class: 'grid' }, field('Field name', label), field('Type', type)),
+    extra,
+    h('label', { class: 'f check mt' }, inTitle, 'Include in the auto-built item title'),
+    h('button', { class: 'primary mt', onclick: add }, icon('plus'), 'Add field'),
+    spare.length ? [h('h2', { class: 'mt-lg' }, 'Or reuse a field from another category'),
+      h('div', { class: 'inline' }, reuse, h('button', { onclick: () => guard(async () => {
+        await api('PUT', `/api/categories/${cur.id}/fields/${reuse.value}`, {}); toast('Added'); route(); }) }, icon('plus'), 'Add'))] : null);
+}
+
 function categoriesTab(body) {
   const cats = S.meta.categories;
   if (!cats.some((c) => c.id === pick.category)) pick.category = cats[0] ? cats[0].id : null;
@@ -143,51 +180,52 @@ function categoriesTab(body) {
 
   const picker = h('div', { class: 'card listpick' },
     cats.map((c) => h('button', { class: c.id === pick.category ? 'active' : '', onclick: () => { pick.category = c.id; route(); } }, c.name)),
-    h('button', { class: 'primary', style: 'margin-top:.5rem', onclick: () => {
+    h('button', { class: 'primary mt', onclick: () => {
       const name = h('input', { type: 'text', placeholder: 'e.g. Printer' });
       const copy = h('select', {}, h('option', { value: '' }, 'Start empty'), cats.map((c) => h('option', { value: c.id }, 'Copy fields from ' + c.name)));
-      modal('New category', h('div', { class: 'grid' }, name, copy), [{ label: 'Create', primary: true, run: async () => {
+      modal('New category', h('div', { class: 'grid' }, field('Category name', name), field('Fields', copy)), [{ label: 'Create', primary: true, run: async () => {
         const c = await guard(() => api('POST', '/api/categories', { name: name.value, copy_from: copy.value ? Number(copy.value) : null })); if (!c) return false; pick.category = c.id; route(); } }]);
-      name.focus();
-    } }, '+ New category'));
+    } }, icon('plus'), 'New category'));
 
-  const detail = h('div', { class: 'card' });
-  if (cur) {
+  const detail = h('div', {});
+  if (!cur) detail.append(h('div', { class: 'card' }, emptyState('No categories yet. Create one on the left.')));
+  else {
     const fields = cur.fields;
-    const spare = S.meta.fields.filter((f) => !f.category_ids.includes(cur.id));
-    detail.append(
-      h('div', { class: 'bar' }, h('h2', { class: 'grow', style: 'margin:0' }, `${cur.name} fields`),
+    const list = h('div', { class: 'card' },
+      h('div', { class: 'bar' }, h('h2', { class: 'grow' }, cur.name),
         h('button', { onclick: () => {
           const name = h('input', { type: 'text', value: cur.name });
-          modal('Rename category', name, [{ label: 'Save', primary: true, run: async () => { const r = await guard(() => api('PATCH', `/api/categories/${cur.id}`, { name: name.value })); if (!r) return false; route(); } }]);
+          modal('Rename category', field('Category name', name), [{ label: 'Save', primary: true, run: async () => { const r = await guard(() => api('PATCH', `/api/categories/${cur.id}`, { name: name.value })); if (!r) return false; route(); } }]);
         } }, 'Rename'),
-        h('button', { class: 'danger', onclick: async () => { if (!confirm(`Delete category "${cur.name}"?`)) return;
-          const r = await guard(() => api('DELETE', `/api/categories/${cur.id}`)); if (r) route(); } }, 'Delete')),
-      h('p', { class: 'muted' }, 'Fields shown when you add an item in this category, in this order. “In title” fields feed the ✨ Auto title button. Create or rename fields in the Fields tab.'),
-      fields.length ? '' : h('div', { class: 'muted' }, 'No fields yet.'),
+        h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete category "${cur.name}"?`, 'Delete category?'))) return;
+          const r = await guard(() => api('DELETE', `/api/categories/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
+      h('p', { class: 'muted' }, 'These fields appear on the item form for this category, in this order. Tick “In title” for the ones the Auto button should put in the item title.'),
+      fields.length ? '' : emptyState('No fields yet. Add the first one below.'),
       fields.map((f, n) => {
         const move = (dir) => guard(async () => {
           const ids = fields.map((x) => x.id); const j = n + dir; if (j < 0 || j >= ids.length) return;
           [ids[n], ids[j]] = [ids[j], ids[n]];
           await api('POST', `/api/categories/${cur.id}/fields/reorder`, { ids }); route();
         });
-        return h('div', { class: 'optrow', style: 'grid-template-columns: 1fr auto auto' },
-          h('div', {}, h('strong', {}, f.label), ' ', h('span', { class: 'badge' }, f.type)),
+        const lst = f.type === 'dropdown' ? listById(f.list_id) : null;
+        return h('div', { class: 'optrow' },
+          h('div', { class: 'fieldname' },
+            h('input', { type: 'text', value: f.label, 'aria-label': 'Field name', title: 'Renaming changes it in every category that uses this field',
+              onchange: async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { label: e.target.value })); if (!r) e.target.value = f.label; else { toast('Renamed'); await loadMeta(); } } }),
+            h('span', { class: 'badge' }, TYPE_NAMES[f.type] || f.type),
+            lst ? h('button', { class: 'small', title: 'Edit the choices in this dropdown', onclick: () => { settingsTab = 'lists'; pick.list = lst.id; route(); } },
+              `${lst.options.filter((o) => !o.archived).length} options - edit`) : null),
           h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!f.in_title,
             onchange: (e) => guard(async () => { await api('PUT', `/api/categories/${cur.id}/fields/${f.id}`, { in_title: e.target.checked }); }) }), 'In title'),
           h('div', { class: 'row-actions' },
-            h('button', { class: 'small', onclick: () => move(-1) }, '↑'), h('button', { class: 'small', onclick: () => move(1) }, '↓'),
-            h('button', { class: 'small danger', title: 'Hide in this category', onclick: async () => {
+            h('button', { class: 'small icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => move(-1) }, icon('up')),
+            h('button', { class: 'small icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => move(1) }, icon('down')),
+            h('button', { class: 'small danger icon', title: 'Hide in this category', 'aria-label': 'Hide in this category', onclick: async () => {
               const used = (await api('GET', `/api/fields/${f.id}/usage`)).items;
-              if (used && !confirm(`Hide “${f.label}” in ${cur.name}? Values saved for it on this category's items will be cleared.`)) return;
-              await guard(() => api('DELETE', `/api/categories/${cur.id}/fields/${f.id}`)); route(); } }, '✕')));
+              if (used && !(await confirmModal(`Hide “${f.label}” in ${cur.name}? Values saved for it on this category's items will be cleared.`, { title: 'Hide field?', confirmLabel: 'Hide', danger: true }))) return;
+              await guard(() => api('DELETE', `/api/categories/${cur.id}/fields/${f.id}`)); route(); } }, icon('x'))));
       }));
-    if (spare.length) {
-      const sel = h('select', {}, spare.map((f) => h('option', { value: f.id }, f.label)));
-      detail.append(h('h2', { style: 'margin-top:1.2rem' }, 'Add an existing field'),
-        h('div', { class: 'bar' }, sel, h('button', { class: 'primary', onclick: () => guard(async () => {
-          await api('PUT', `/api/categories/${cur.id}/fields/${sel.value}`, {}); toast('Added'); route(); }) }, '+ Add')));
-    }
+    detail.append(list, addFieldForm(cur));
   }
   body.append(h('div', { class: 'split' }, picker, detail));
 }
@@ -198,24 +236,24 @@ function platformsTab(body) {
     h('p', { class: 'muted' }, 'Fee = (sold price + shipping paid by buyer) × fee % + fixed fee. These are only defaults — you can override the fee on each sale. Check them against your real eBay rates.'));
   S.meta.platforms.forEach((p) => {
     const save = (patch) => guard(async () => { await api('PATCH', `/api/platforms/${p.id}`, patch); toast('Saved'); });
-    card.append(h('div', { class: 'grid', style: 'margin-bottom:.6rem;align-items:end' },
+    card.append(h('div', { class: 'grid end mb' },
       h('label', { class: 'f' }, 'Name', h('input', { type: 'text', value: p.name, onchange: (e) => save({ name: e.target.value }) })),
       h('label', { class: 'f' }, 'Fee %', h('input', { type: 'number', step: 'any', value: p.fee_pct, onchange: (e) => save({ fee_pct: e.target.value }) })),
-      h('label', { class: 'f' }, 'Fixed fee ($)', h('input', { type: 'number', step: 'any', value: p.fee_fixed, onchange: (e) => save({ fee_fixed: e.target.value }) })),
-      h('button', { class: 'danger', onclick: async () => { if (!confirm(`Delete ${p.name}?`)) return; const r = await guard(() => api('DELETE', `/api/platforms/${p.id}`)); if (r) route(); } }, 'Delete')));
+      h('label', { class: 'f' }, 'Fixed fee', h('input', { type: 'number', step: 'any', value: p.fee_fixed, onchange: (e) => save({ fee_fixed: e.target.value }) })),
+      h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete ${p.name}?`, 'Delete platform?'))) return; const r = await guard(() => api('DELETE', `/api/platforms/${p.id}`)); if (r) route(); } }, icon('trash'), 'Delete')));
   });
-  const name = h('input', { type: 'text', placeholder: 'New platform' });
-  const pct = h('input', { type: 'number', step: 'any', placeholder: 'Fee %' });
-  const fixed = h('input', { type: 'number', step: 'any', placeholder: 'Fixed fee' });
-  card.append(h('h2', { style: 'margin-top:1.2rem' }, 'Add platform'),
-    h('div', { class: 'grid', style: 'align-items:end' }, name, pct, fixed,
-      h('button', { class: 'primary', onclick: () => guard(async () => { await api('POST', '/api/platforms', { name: name.value, fee_pct: pct.value, fee_fixed: fixed.value }); route(); }) }, '+ Add')));
+  const name = h('input', { type: 'text' });
+  const pct = h('input', { type: 'number', step: 'any' });
+  const fixed = h('input', { type: 'number', step: 'any' });
+  card.append(h('h2', { class: 'mt-lg' }, 'Add platform'),
+    h('div', { class: 'grid end' }, field('Name', name), field('Fee %', pct), field('Fixed fee', fixed),
+      h('button', { class: 'primary', onclick: () => guard(async () => { await api('POST', '/api/platforms', { name: name.value, fee_pct: pct.value, fee_fixed: fixed.value }); route(); }) }, icon('plus'), 'Add platform')));
   body.append(card);
 }
 
 /* ---------------------------------------------------------------- data */
 function dataTab(body) {
   body.append(h('div', { class: 'card' }, h('h2', {}, 'Data'),
-    h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, '⬇ Export everything to CSV')),
+    h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
     h('p', { class: 'muted' }, 'Backup: everything (database + photos) lives in the data folder / Docker volume. Copy that folder to back it up.')));
 }

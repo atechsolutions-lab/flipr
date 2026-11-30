@@ -4,8 +4,10 @@
 
 const S = { meta: null, dirty: false, hash: null, restoring: false };   // app-wide state
 const $main = () => document.getElementById('main');
+const CURRENCY = 'CAD';
 const money = (n) => (n === null || n === undefined || n === '') ? '—'
-  : new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(n);
+  : new Intl.NumberFormat('en-CA', { style: 'currency', currency: CURRENCY }).format(n);
+const fmtDate = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 const today = () => new Date().toISOString().slice(0, 10);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const round2 = (x) => Math.round(x * 100) / 100;
@@ -31,6 +33,53 @@ function h(tag, attrs, ...kids) {
   if (later !== null) el.value = later;
   return el;
 }
+
+/* ---------- icons: one inline-SVG set that follows the text color (no emoji / unicode glyphs in the UI) ---------- */
+const ICONS = {
+  box: 'M21 8l-9-5-9 5v8l9 5 9-5z M3 8l9 5 9-5 M12 13v8',
+  list: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01',
+  plus: 'M12 5v14 M5 12h14',
+  grid: 'M3 3h7v9H3z M14 3h7v5h-7z M14 12h7v9h-7z M3 16h7v5H3z',
+  sliders: 'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6',
+  camera: 'M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  dollar: 'M12 1v22 M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
+  copy: 'M9 9h11v11H9z M5 15H4V4h11v1',
+  sparkles: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
+  alert: 'M12 9v4 M12 17h.01 M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+  star: 'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.3-6.2 3.3L7 14.2 2 9.3l6.9-1z',
+  x: 'M18 6L6 18 M6 6l12 12',
+  up: 'M12 19V5 M5 12l7-7 7 7',
+  down: 'M12 5v14 M19 12l-7 7-7-7',
+  'arrow-left': 'M19 12H5 M12 19l-7-7 7-7',
+  external: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14L21 3',
+  pin: 'M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
+};
+function icon(name, cls) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'icon' + (cls ? ' ' + cls : ''));
+  svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(NS, 'path'); path.setAttribute('d', ICONS[name] || ''); svg.append(path);
+  return svg;
+}
+document.querySelectorAll('[data-icon]').forEach((el) => el.replaceWith(icon(el.dataset.icon)));   // icons in index.html
+
+/* ---------- shared page pieces: use these instead of hand-building the same markup ---------- */
+const field = (label, control, cls) => h('label', { class: 'f ' + (cls || '') }, label, control);   // small label above a control
+/* Page title row. opts: { back: '#/hash' (adds a back button), badge: node }. Everything after opts goes on the right. */
+function pageHeader(title, opts, ...actions) {
+  opts = opts || {};
+  return h('div', { class: 'bar page-head' },
+    opts.back ? h('a', { href: opts.back, class: 'btn icon', 'aria-label': 'Back' }, icon('arrow-left')) : null,
+    h('h1', { class: 'grow' }, title), opts.badge || null, actions);
+}
+const emptyState = (text, ...extra) => h('div', { class: 'empty' }, text, ...extra);
+const notice = (text) => h('div', { class: 'notice' }, icon('alert'), h('span', {}, text));
+/* Props that make a non-link element (table row, card) open something by mouse AND keyboard. */
+const clickable = (go) => ({ onclick: go, tabindex: '0',
+  onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go(); } } });
 
 /* ---------- API + feedback ---------- */
 async function api(method, url, body) {
@@ -61,26 +110,63 @@ function toast(msg, isErr) {
 /* Run an async action and show any error as a toast. Returns undefined on error. */
 async function guard(fn) { try { return await fn(); } catch (e) { toast(e.message, true); } }
 
-function modal(title, content, actions) {
-  const close = () => bg.remove();
-  const bg = h('div', { class: 'modal-bg', onmousedown: (e) => { if (e.target === bg) close(); } },
-    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', {}, title), content,
-      h('div', { class: 'row-actions', style: 'margin-top:1rem;justify-content:flex-end' },
-        h('button', { onclick: close }, 'Close'),
-        (actions || []).map((a) => h('button', { class: a.primary ? 'primary' : '', onclick: async () => { if (await a.run() !== false) close(); } }, a.label)))));
+/* Dialog. actions = [{ label, primary, danger, run }]; run() returning false keeps it open.
+   opts: { closeLabel, onClose }. Focus moves in on open, Tab stays inside, and focus returns to the opener on close. */
+function modal(title, content, actions, opts) {
+  opts = opts || {};
+  const opener = document.activeElement;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true; bg.remove();
+    if (opts.onClose) opts.onClose();
+    if (opener && opener.focus && document.contains(opener)) opener.focus();
+  };
+  const dialog = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' }, h('h2', {}, title), content,
+    h('div', { class: 'row-actions modal-actions' },
+      h('button', { onclick: close }, opts.closeLabel || 'Close'),
+      (actions || []).map((a) => {
+        const b = h('button', { class: [a.primary && 'primary', a.danger && 'danger'].filter(Boolean).join(' '), onclick: async () => {
+          b.disabled = true;                                         // stops a double click running the action twice
+          try { if (await a.run() !== false) close(); } finally { b.disabled = false; }
+        } }, a.label);
+        return b;
+      })));
+  const bg = h('div', { class: 'modal-bg', onmousedown: (e) => { if (e.target === bg) close(); } }, dialog);
+  bg.close = close;
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const f = [...dialog.querySelectorAll('button, input, select, textarea, a[href]')].filter((x) => !x.disabled && !x.hidden);
+    if (!f.length) return;
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+  });
   document.body.append(bg);
+  (dialog.querySelector('input, select, textarea') || dialog.querySelector('button.primary') || dialog).focus();
   return close;
 }
+/* Replaces the browser's confirm(). Resolves true on confirm, false on cancel / Escape / click-away.
+   opts: { title, confirmLabel, danger } */
+function confirmModal(message, opts) {
+  opts = opts || {};
+  return new Promise((resolve) => {
+    let answer = false;
+    modal(opts.title || 'Are you sure?', h('p', { class: 'confirm-msg' }, message),
+      [{ label: opts.confirmLabel || 'Confirm', primary: true, danger: !!opts.danger, run: () => { answer = true; } }],
+      { closeLabel: 'Cancel', onClose: () => resolve(answer) });
+  });
+}
+const confirmDelete = (message, title) => confirmModal(message, { title: title || 'Delete?', confirmLabel: 'Delete', danger: true });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const top = document.querySelector('#lightbox') || [...document.querySelectorAll('.modal-bg')].pop();
-  if (top) top.remove();
+  if (top) (top.close || (() => top.remove()))();
 });
 
 function copyText(text) {
   // navigator.clipboard only works on https/localhost, so fall back for plain-http LAN use.
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(() => true, () => false);
-  const ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = text; document.body.append(ta); ta.select();
+  const ta = h('textarea', { class: 'offscreen' }); ta.value = text; document.body.append(ta); ta.select();
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
   ta.remove(); return Promise.resolve(ok);
 }
@@ -111,7 +197,7 @@ function combo(listId, value, onChange) {
   const input = h('input', { type: 'text', placeholder: 'Select or type to add…', autocomplete: 'off', role: 'combobox',
     'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': id + '-menu' });
   const clear = h('button', { type: 'button', class: 'clear', title: 'Clear', 'aria-label': 'Clear', tabindex: '-1',
-    onmousedown: (e) => { e.preventDefault(); pick(null); } }, '×');
+    onmousedown: (e) => { e.preventDefault(); pick(null); } }, icon('x'));
   const menu = h('div', { class: 'menu', id: id + '-menu', role: 'listbox', hidden: true });
   const wrap = h('div', { class: 'combo' }, input, clear, menu);
   let hi = -1, shown = [];
@@ -176,8 +262,12 @@ async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || '#/inventory';
   const [, page, arg] = hash.split('/');
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active',
-    a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : page === 'item' ? 'inventory' : page)));
+  $main().classList.add('busy');                   // dims the old page only if the new one is slow
+  document.querySelectorAll('#nav a').forEach((a) => {
+    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : page === 'item' ? 'inventory' : page);
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
   const view = h('div', {});                       // build off-screen, then swap in if we are still the latest navigation
   try {
     if (!S.meta) await loadMeta();
@@ -187,6 +277,9 @@ async function route() {
     else await viewInventory(view);
   } catch (e) { view.append(h('div', { class: 'card bad' }, 'Error: ' + e.message)); }
   if (seq !== routeSeq) return;
+  const title = view.querySelector('h1');
+  document.title = title ? title.textContent + ' · Flipr' : 'Flipr';
+  $main().classList.remove('busy');
   $main().replaceChildren(...view.childNodes);
   window.scrollTo(0, 0);
   S.hash = hash; S.dirty = false;
@@ -204,8 +297,13 @@ function needSaved() {
 
 window.addEventListener('hashchange', () => {
   if (S.restoring) { S.restoring = false; return; }          // we just put the old hash back after a cancel
-  if (S.dirty && location.hash !== S.hash && !confirm('You have unsaved changes. Leave without saving?')) {
-    S.restoring = true; location.hash = S.hash; return;
+  if (S.dirty && location.hash !== S.hash) {
+    // put the old page back right away, then only go on if the user confirms
+    const target = location.hash;
+    S.restoring = true; location.hash = S.hash;
+    confirmModal('You have unsaved changes. Leave without saving?', { title: 'Unsaved changes', confirmLabel: 'Leave', danger: true })
+      .then((leave) => { if (leave) { S.dirty = false; location.hash = target; } });
+    return;
   }
   route();
 });
@@ -252,7 +350,7 @@ async function viewInventory(main) {
   function renderBulk() {
     bulk.hidden = selected.size === 0; bulk.innerHTML = '';
     if (!selected.size) return;
-    const sel = h('select', { style: 'width:auto', 'aria-label': 'New status' }, S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
+    const sel = h('select', { class: 'auto', 'aria-label': 'New status' }, S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
     bulk.append(h('b', {}, `${selected.size} selected`), 'Set status:', sel,
       h('button', { class: 'primary', onclick: () => guard(async () => {
         // fully sold items are skipped: their status follows their sales
@@ -272,20 +370,21 @@ async function viewInventory(main) {
     const list = visible();
     results.innerHTML = ''; renderBulk();
     if (!list.length) {
-      results.append(h('div', { class: 'empty' }, items.length ? 'No items match these filters.' : 'No items yet. Add your first one!',
-        h('div', { style: 'margin-top:.8rem' }, h('a', { class: 'btn primary', href: '#/item/new' }, '+ Add item'))));
+      results.append(emptyState(items.length ? 'No items match these filters.' : 'No items yet. Add your first one!',
+        h('div', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'))));
       return;
     }
     const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all', checked: list.every((i) => selected.has(i.id)),
       onchange: (e) => { list.forEach((i) => e.target.checked ? selected.add(i.id) : selected.delete(i.id)); renderRows(); } });
-    const head = h('thead', {}, h('tr', {}, h('th', { style: 'width:2rem' }, allBox), h('th', {}), h('th', {}, 'Item'), h('th', {}, 'Category'),
+    const head = h('thead', {}, h('tr', {}, h('th', { class: 'th-sel' }, allBox), h('th', {}), h('th', {}, 'Item'), h('th', {}, 'Category'),
       h('th', {}, 'Status'), h('th', { class: 'right' }, 'Qty'), h('th', { class: 'right' }, 'Cost'), h('th', { class: 'right' }, 'Price'), h('th', { class: 'right' }, 'Days')));
-    const body = h('tbody', {}, list.map((i) => h('tr', { class: 'row', onclick: () => { location.hash = `#/item/${i.id}`; } },
+    const body = h('tbody', {}, list.map((i) => h('tr', { class: 'row', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
       h('td', { class: 'sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + i.title, checked: selected.has(i.id),
         onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); renderBulk(); } })),
-      h('td', { class: 'ph' }, i.cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph' }, '📷')),
+      h('td', { class: 'ph' }, i.cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph' }, icon('camera'))),
       h('td', { class: 'main' }, h('div', { class: 'title' }, i.title),
-        h('div', { class: 'sub' }, [i.condition, extraSummary(i), i.location && '📍 ' + i.location].filter(Boolean).join(' · '))),
+        h('div', { class: 'sub' }, [i.condition, extraSummary(i)].filter(Boolean).join(' · '),
+          i.location ? [(i.condition || extraSummary(i)) ? ' · ' : '', icon('pin'), ' ' + i.location] : null)),
       h('td', { class: 'cat' }, i.category),
       h('td', { class: 'st' }, h('span', { class: 'badge st-' + i.status }, i.status)),
       h('td', { class: 'qty right' }, i.units_sold > 0 && i.remaining > 0 ? `${i.remaining} / ${i.quantity}` : i.quantity),
@@ -295,18 +394,16 @@ async function viewInventory(main) {
     results.append(h('table', {}, head, body));
   }
 
-  const filters = h('div', { class: 'bar' },
-    h('h1', { class: 'grow' }, 'Inventory'),
-    h('a', { class: 'btn primary', href: '#/item/new' }, '+ Add item'));
+  const header = pageHeader('Inventory', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'));
   const controls = h('div', { class: 'bar' },
-    h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search title, specs, serial, notes…', value: F.q, style: 'flex:2;min-width:180px', oninput: (e) => { F.q = e.target.value; renderRows(); } }),
-    h('select', { 'aria-label': 'Status filter', style: 'flex:1;min-width:120px', value: F.status, onchange: (e) => { F.status = e.target.value; renderRows(); } },
+    h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search title, specs, serial, notes…', value: F.q, class: 'search', oninput: (e) => { F.q = e.target.value; renderRows(); } }),
+    h('select', { 'aria-label': 'Status filter', class: 'filter', value: F.status, onchange: (e) => { F.status = e.target.value; renderRows(); } },
       h('option', { value: 'active' }, 'In stock'), h('option', { value: 'all' }, 'All'), S.meta.statuses.map((s) => h('option', { value: s }, cap(s)))),
-    h('select', { 'aria-label': 'Category filter', style: 'flex:1;min-width:120px', value: F.category, onchange: (e) => { F.category = e.target.value; renderRows(); } },
+    h('select', { 'aria-label': 'Category filter', class: 'filter', value: F.category, onchange: (e) => { F.category = e.target.value; renderRows(); } },
       h('option', { value: '' }, 'All categories'), S.meta.categories.map((c) => h('option', { value: c.id }, c.name))),
-    h('select', { 'aria-label': 'Sort', style: 'flex:1;min-width:120px', value: F.sort, onchange: (e) => { F.sort = e.target.value; renderRows(); } },
+    h('select', { 'aria-label': 'Sort', class: 'filter', value: F.sort, onchange: (e) => { F.sort = e.target.value; renderRows(); } },
       Object.entries(SORTS).map(([k, v]) => h('option', { value: k }, v[0]))));
-  main.append(filters, controls, bulk, results);
+  main.append(header, controls, bulk, results);
   renderRows();
 }
 
@@ -332,7 +429,6 @@ async function viewItem(main, id) {
 
   /* --- common fields --- */
   const bind = (key, type, extra) => h('input', { type: type || 'text', value: form[key], ...extra, oninput: (e) => { form[key] = e.target.value; } });
-  const field = (label, control, cls) => h('label', { class: 'f ' + (cls || '') }, label, control);
   const titleInput = bind('title', 'text', { placeholder: 'e.g. HP EliteBook 665 G11, Ryzen 7, 32GB, 512GB', maxlength: '200' });
 
   const catSelect = h('select', { value: form.category_id, onchange: (e) => {
@@ -348,13 +444,13 @@ async function viewItem(main, id) {
   const condList = conditionList();
   const details = h('div', { class: 'card' }, h('h2', {}, 'Details'),
     h('div', { class: 'grid' },
-      h('label', { class: 'f wide' }, 'Title', h('div', { style: 'display:flex;gap:.4rem' }, titleInput,
-        h('button', { type: 'button', title: 'Build the title from the specs below', onclick: () => { form.title = autoTitle(); titleInput.value = form.title; S.dirty = true; } }, '✨ Auto'))),
+      h('label', { class: 'f wide' }, 'Title', h('div', { class: 'inline' }, titleInput,
+        h('button', { type: 'button', title: 'Build the title from the specs below', onclick: () => { form.title = autoTitle(); titleInput.value = form.title; S.dirty = true; } }, icon('sparkles'), 'Auto'))),
       field('Category', catSelect),
       field('Status', statusSelect),
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
       field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1 })),
-      field('Cost paid (each, CAD)', bind('cost', 'number', { step: 'any', min: 0 })),
+      field('Cost paid (each)', bind('cost', 'number', { step: 'any', min: 0 })),
       field('Asking price (each)', bind('asking_price', 'number', { step: 'any', min: 0 })),
       field('Lowest offer (each)', bind('min_offer', 'number', { step: 'any', min: 0 })),
       field('Serial number', bind('serial')),
@@ -371,7 +467,7 @@ async function viewItem(main, id) {
     form.specs = keep;
     specsBox.innerHTML = '';
     specsBox.append(h('h2', {}, `${c.name} specs`),
-      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => specControl(f))) : h('div', { class: 'muted' }, 'No extra fields yet — add some under Settings → Categories.'));
+      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => specControl(f))) : emptyState('No extra fields yet — add some under Settings → Categories.'));
   }
   function specControl(f) {
     const set = (v) => { if (v === '' || v === null || v === undefined) delete form.specs[f.key]; else form.specs[f.key] = v; };
@@ -410,23 +506,26 @@ async function viewItem(main, id) {
           await guard(() => api('POST', `/api/items/${item.id}/photos/reorder`, { ids: item.photos.map((x) => x.id) })); renderPhotos(); } },
         h('img', { src: '/photos/' + p.thumb, alt: 'Item photo ' + (n + 1), onclick: () => lightbox('/photos/' + p.filename) }),
         h('div', { class: 'tools' },
-          h('button', { type: 'button', title: 'Make cover photo', 'aria-label': 'Make cover photo', onclick: async () => { await guard(() => api('POST', `/api/photos/${p.id}/cover`)); item.photos.forEach((x) => { x.is_cover = x.id === p.id ? 1 : 0; }); renderPhotos(); } }, p.is_cover ? '★' : '☆'),
-          h('button', { type: 'button', title: 'Delete photo', 'aria-label': 'Delete photo', onclick: async () => { if (!confirm('Delete this photo?')) return;
-            await guard(() => api('DELETE', `/api/photos/${p.id}`)); const fresh = await api('GET', `/api/items/${item.id}`); item.photos = fresh.photos; renderPhotos(); } }, '✕')))));
+          h('button', { type: 'button', title: 'Make cover photo', 'aria-label': 'Make cover photo', onclick: async () => { await guard(() => api('POST', `/api/photos/${p.id}/cover`)); item.photos.forEach((x) => { x.is_cover = x.id === p.id ? 1 : 0; }); renderPhotos(); } }, icon('star', p.is_cover ? 'filled' : '')),
+          h('button', { type: 'button', title: 'Delete photo', 'aria-label': 'Delete photo', onclick: async () => { if (!(await confirmDelete('Delete this photo?', 'Delete photo?'))) return;
+            await guard(() => api('DELETE', `/api/photos/${p.id}`)); const fresh = await api('GET', `/api/items/${item.id}`); item.photos = fresh.photos; renderPhotos(); } }, icon('trash'))))));
     } else {
       pending.forEach((f, n) => grid.append(h('div', { class: 'ph-item' + (n === 0 ? ' cover' : '') }, h('img', { src: URL.createObjectURL(f), alt: 'Selected photo ' + (n + 1) }),
-        h('div', { class: 'tools' }, h('button', { type: 'button', 'aria-label': 'Remove photo', onclick: () => { pending.splice(n, 1); renderPhotos(); } }, '✕')))));
+        h('div', { class: 'tools' }, h('button', { type: 'button', 'aria-label': 'Remove photo', onclick: () => { pending.splice(n, 1); renderPhotos(); } }, icon('x'))))));
     }
     const drop = h('div', { class: 'drop', ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
       ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files]); } },
-      h('button', { type: 'button', onclick: () => fileInput.click() }, '📷 Add photos'), h('div', { class: 'sub', style: 'margin-top:.4rem' }, 'or drag & drop here · first photo is the cover (★ to change; drag to reorder on desktop)'));
+      h('button', { type: 'button', onclick: () => fileInput.click() }, icon('camera'), 'Add photos'), h('div', { class: 'sub' }, 'or drag & drop here · first photo is the cover (use the star to change it; drag to reorder on desktop)'));
     photosBox.append(h('h2', {}, 'Photos'), grid.children.length ? grid : '', drop, fileInput);
   }
   renderPhotos();
 
   /* --- save --- */
+  let saving = false;                                       // stops a double click saving the item twice
   async function save(another) {
+    if (saving) return;
     if (!form.title.trim()) { toast('Give the item a title first', true); titleInput.focus(); return; }
+    saving = true;
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
       if (soldOut) delete body.status;                      // sold/shipped follow the sales
@@ -437,12 +536,12 @@ async function viewItem(main, id) {
       await loadMeta(); toast('Item added');
       if (another) route(); else location.hash = `#/item/${created.id}`;
     });
+    saving = false;
   }
 
   /* --- header + layout --- */
-  const header = h('div', { class: 'bar' }, h('a', { href: '#/inventory', class: 'btn', 'aria-label': 'Back to inventory' }, '←'),
-    h('h1', { class: 'grow' }, item ? item.title : 'Add item'),
-    item ? h('span', { class: 'badge st-' + item.status }, item.status) : null);
+  const header = pageHeader(item ? item.title : 'Add item',
+    { back: '#/inventory', badge: item ? h('span', { class: 'badge st-' + item.status }, item.status) : null });
   const actions = h('div', { class: 'sticky' },
     h('button', { class: 'primary', onclick: () => save(false) }, item ? 'Save changes' : 'Save item'),
     item ? null : h('button', { onclick: () => save(true) }, 'Save & add another'),
@@ -450,11 +549,11 @@ async function viewItem(main, id) {
       const t = await api('GET', `/api/items/${item.id}/listing-text`); const full = t.title + '\n\n' + t.body;
       if (await copyText(full)) toast('Listing text copied');
       else { const ta = h('textarea', {}, full); modal('Listing text', ta); ta.select(); }
-    }) }, '📋 Copy listing text') : null,
-    item ? h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Every unit is already sold', true); } }, '💰 Record sale') : null,
+    }) }, icon('copy'), 'Copy listing text') : null,
+    item ? h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Every unit is already sold', true); } }, icon('dollar'), 'Record sale') : null,
     item ? h('span', { class: 'grow' }) : null,
-    item ? h('button', { class: 'danger', onclick: async () => { if (!confirm(`Delete "${item.title}", its photos and its sales?`)) return;
-      await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, 'Delete') : null);
+    item ? h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
+      await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete') : null);
 
   const left = h('div', {}, details, specsBox);
   // any edit in the details/specs column means "unsaved changes"
@@ -479,20 +578,22 @@ function listingsCard(item) {
   function render() {
     box.innerHTML = '';
     box.append(h('h2', {}, 'Listings'));
-    if (!item.listings.length) box.append(h('div', { class: 'muted', style: 'margin-bottom:.6rem' }, 'Not listed anywhere yet.'));
-    item.listings.forEach((l) => box.append(h('div', { class: 'mini', style: 'cursor:default' },
-      h('b', {}, l.platform), h('span', { class: 'grow' }, safeUrl(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'open listing ↗') : h('span', { class: 'muted' }, 'no link')),
+    if (!item.listings.length) box.append(emptyState('Not listed anywhere yet.'));
+    item.listings.forEach((l) => box.append(h('div', { class: 'mini' },
+      h('b', {}, l.platform), h('span', { class: 'grow' }, safeUrl(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open listing ', icon('external')) : h('span', { class: 'muted' }, 'no link')),
       h('span', {}, money(l.price)), l.active ? '' : h('span', { class: 'muted' }, 'ended'),
-      h('button', { class: 'small danger', 'aria-label': 'Delete listing', onclick: async () => { await guard(() => api('DELETE', `/api/listings/${l.id}`)); refresh(); } }, '✕'))));
+      h('button', { class: 'small danger icon', title: 'Delete listing', 'aria-label': 'Delete listing', onclick: async () => {
+        if (!(await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?'))) return;
+        await guard(() => api('DELETE', `/api/listings/${l.id}`)); refresh(); } }, icon('trash')))));
     const plat = h('select', { 'aria-label': 'Platform' }, platforms.map((p) => h('option', { value: p.id }, p.name)));
     const price = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'Price', 'aria-label': 'Listing price', value: item.asking_price ?? '' });
     const url = h('input', { type: 'url', placeholder: 'Listing link (optional)', 'aria-label': 'Listing link' });
-    box.append(h('div', { class: 'grid', style: 'margin-top:.7rem' }, plat, price, h('div', { class: 'wide' }, url),
+    box.append(h('div', { class: 'grid mt' }, plat, price, h('div', { class: 'wide' }, url),
       h('button', { class: 'wide', onclick: async () => {
         if (!needSaved()) return;
         const ok = await guard(() => api('POST', `/api/items/${item.id}/listings`, { platform_id: Number(plat.value), price: price.value, url: url.value }));
         if (ok) { toast('Listing added'); reload(); }
-      } }, '+ Add listing')));
+      } }, icon('plus'), 'Add listing')));
   }
   async function refresh() { item.listings = (await api('GET', `/api/items/${item.id}`)).listings; render(); }
   render();
@@ -502,18 +603,19 @@ function listingsCard(item) {
 /* ---------- sales: an item can have several (e.g. 10 RAM sticks sold in 3 orders) ---------- */
 function salesCard(item) {
   const box = h('div', { class: 'card', id: 'sale-card' });
-  box.append(h('h2', {}, '💰 Sales'),
-    h('div', { class: 'muted', style: 'margin-bottom:.6rem' }, item.quantity > 1
+  box.append(h('h2', {}, 'Sales'),
+    h('div', { class: 'muted mb' }, item.quantity > 1
       ? `${item.units_sold} of ${item.quantity} units sold · ${item.remaining} left` : (item.units_sold ? 'Sold' : 'Not sold yet')));
-  if (item.missing_cost) box.append(h('div', { class: 'notice' }, '⚠ No cost entered for this item, so profit is overstated. Fill in “Cost paid” above.'));
-  item.sales.forEach((s) => box.append(h('div', { class: 'mini', style: 'cursor:default;flex-wrap:wrap' },
+  if (item.missing_cost) box.append(notice('No cost entered for this item, so profit is overstated. Fill in “Cost paid” above.'));
+  item.sales.forEach((s) => box.append(h('div', { class: 'mini wrap' },
     h('div', { class: 'grow' }, h('div', { class: 'title' }, `${s.quantity} × ${s.platform || 'Unknown'} · ${money(s.sold_price)}`),
-      h('div', { class: 'sub' }, `${s.sold_at}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
+      h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
     h('span', { class: s.profit >= 0 ? 'good' : 'bad' }, `${money(s.profit)} profit`),
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
-    h('button', { class: 'small danger', 'aria-label': 'Delete sale', onclick: async () => { if (!needSaved() || !confirm('Delete this sale? The units go back into stock.')) return;
-      await guard(() => api('DELETE', `/api/sales/${s.id}`)); toast('Sale removed'); reload(); } }, '✕'))));
-  box.append(h('button', { class: 'primary', style: 'margin-top:.7rem', disabled: item.remaining <= 0, onclick: () => openSaleModal(item, null) }, '＋ Record a sale'));
+    h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
+      if (!needSaved() || !(await confirmDelete('Delete this sale? The units go back into stock.', 'Delete sale?'))) return;
+      await guard(() => api('DELETE', `/api/sales/${s.id}`)); toast('Sale removed'); reload(); } }, icon('trash')))));
+  box.append(h('button', { class: 'primary mt', disabled: item.remaining <= 0, onclick: () => openSaleModal(item, null) }, icon('plus'), 'Record a sale'));
   return box;
 }
 
@@ -564,7 +666,7 @@ function openSaleModal(item, sale) {
   } }, platforms.map((p) => h('option', { value: p.id }, p.name)));
 
   const content = h('div', {},
-    h('div', { class: 'muted', style: 'margin-bottom:.6rem' }, `${item.title} — ${maxQty} unit${maxQty === 1 ? '' : 's'} available to sell`),
+    h('div', { class: 'muted mb' }, `${item.title} — ${maxQty} unit${maxQty === 1 ? '' : 's'} available to sell`),
     h('div', { class: 'grid' },
       h('label', { class: 'f' }, 'Platform', platSel),
       h('label', { class: 'f' }, `Units sold (max ${maxQty})`, qtyIn),
@@ -576,7 +678,7 @@ function openSaleModal(item, sale) {
       h('label', { class: 'f check wide' }, h('input', { type: 'checkbox', checked: v.shipped, onchange: (e) => { v.shipped = e.target.checked; } }), 'Already shipped')),
     h('div', { class: 'net' }, 'Fees', out.fee, 'You receive (after fees & shipping)', out.net,
       out.profitLabel, out.profit),
-    item.cost == null ? h('div', { class: 'notice' }, '⚠ This item has no cost, so the profit shown ignores what you paid.') : null);
+    item.cost == null ? notice('This item has no cost, so the profit shown ignores what you paid.') : null);
 
   modal(sale ? 'Edit sale' : 'Record a sale', content, [{ label: 'Save sale', primary: true, run: async () => {
     const body = { platform_id: v.platform_id || null, quantity: Number(v.quantity), sold_price: v.sold_price, shipping_charged: v.shipping_charged,
@@ -595,35 +697,35 @@ function openSaleModal(item, sale) {
 async function viewDashboard(main) {
   const d = await api('GET', '/api/dashboard');
   const kpi = (l, v, sub, cls) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v ' + (cls || '') }, v), sub ? h('div', { class: 'sub' }, sub) : null);
-  const mini = (i, right) => h('div', { class: 'mini', onclick: () => { location.hash = `#/item/${i.id}`; } },
-    i.cover ? h('img', { class: 'thumb', alt: '', style: 'width:40px;height:40px', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph', style: 'width:40px;height:40px' }, '📷'),
+  const mini = (i, right) => h('div', { class: 'mini link', role: 'link', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
+    i.cover ? h('img', { class: 'thumb sm', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb sm ph' }, icon('camera')),
     h('div', { class: 'grow' }, h('div', { class: 'title' }, i.title), h('div', { class: 'sub' }, i.category)), right);
   const potential = d.stock.asking - d.stock.cost;
 
-  main.append(h('div', { class: 'bar' }, h('h1', { class: 'grow' }, 'Dashboard'), h('a', { class: 'btn primary', href: '#/item/new' }, '+ Add item')),
-    d.missing_cost ? h('div', { class: 'notice' }, `⚠ ${d.missing_cost} sale${d.missing_cost > 1 ? 's have' : ' has'} no cost entered, so profit is overstated.`) : null,
-    h('h2', {}, 'In stock'),
+  main.append(pageHeader('Dashboard', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item')),
+    d.missing_cost ? notice(`${d.missing_cost} sale${d.missing_cost > 1 ? 's have' : ' has'} no cost entered, so profit is overstated.`) : null,
+    h('h2', { class: 'section-title' }, 'In stock'),
     h('div', { class: 'kpis' },
       kpi('Items in stock', d.stock.count, `${d.stock.units} units`),
       kpi('Money tied up (cost)', money(d.stock.cost)),
       kpi('Value at asking prices', money(d.stock.asking)),
       kpi('Potential gross margin', money(potential), 'asking − cost, before fees', potential >= 0 ? 'good' : 'bad')),
-    h('div', { class: 'chips', style: 'margin-bottom:1.2rem' }, Object.entries(d.stock.by_status).map(([s, c]) =>
+    h('div', { class: 'chips mb' }, Object.entries(d.stock.by_status).map(([s, c]) =>
       h('button', { class: 'chip', onclick: () => { F.status = s; location.hash = '#/inventory'; } }, `${cap(s)}: ${c}`))),
-    h('h2', {}, 'This month'),
+    h('h2', { class: 'section-title' }, 'This month'),
     h('div', { class: 'kpis' },
       kpi('Sales', d.month.count, `${d.month.units} unit${d.month.units === 1 ? '' : 's'}`), kpi('Revenue', money(d.month.revenue)), kpi('Fees', money(d.month.fees)),
       kpi('Profit', money(d.month.profit), null, d.month.profit >= 0 ? 'good' : 'bad')),
     h('div', { class: 'cols' },
       h('div', {},
         h('div', { class: 'card' }, h('h2', {}, 'Sitting the longest'),
-          d.oldest.length ? d.oldest.map((i) => mini(i, h('span', { class: 'muted' }, `${i.remaining} left · ${i.days_in_stock ?? '?'} days · ${money(i.asking_price)}`))) : h('div', { class: 'muted' }, 'Nothing in stock.')),
+          d.oldest.length ? d.oldest.map((i) => mini(i, h('span', { class: 'muted' }, `${i.remaining} left · ${i.days_in_stock ?? '?'} days · ${money(i.asking_price)}`))) : emptyState('Nothing in stock.')),
         h('div', { class: 'card' }, h('h2', {}, 'Recent sales'),
-          d.recent_sales.length ? d.recent_sales.map((i) => mini(i, h('span', { class: i.sale.profit >= 0 ? 'good' : 'bad' }, `${i.sale.quantity} × · ${money(i.sale.profit)} profit`))) : h('div', { class: 'muted' }, 'No sales yet.'))),
+          d.recent_sales.length ? d.recent_sales.map((i) => mini(i, h('span', { class: i.sale.profit >= 0 ? 'good' : 'bad' }, `${i.sale.quantity} × · ${money(i.sale.profit)} profit`))) : emptyState('No sales yet.'))),
       h('div', { class: 'card' }, h('h2', {}, 'All-time'),
         h('div', { class: 'kpis' }, kpi('Sales', d.all_time.count, `${d.all_time.units} units`), kpi('Profit', money(d.all_time.profit), null, d.all_time.profit >= 0 ? 'good' : 'bad')),
         h('h2', {}, 'By platform'),
         Object.keys(d.by_platform).length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Platform'), h('th', { class: 'right' }, 'Sales'), h('th', { class: 'right' }, 'Fees'), h('th', { class: 'right' }, 'Profit'))),
           h('tbody', {}, Object.entries(d.by_platform).map(([n, t]) => h('tr', {}, h('td', {}, n), h('td', { class: 'right' }, t.count), h('td', { class: 'right' }, money(t.fees)), h('td', { class: 'right' }, money(t.profit))))))
-          : h('div', { class: 'muted' }, 'No sales yet.'))));
+          : emptyState('No sales yet.'))));
 }
