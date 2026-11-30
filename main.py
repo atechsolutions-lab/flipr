@@ -11,6 +11,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -1039,33 +1040,131 @@ def data_info():
     return {"schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
 
 
+def build_backup(folder):
+    """Write a full backup zip (consistent database snapshot + every photo) into `folder`; returns the zip path."""
+    # sqlite's backup API gives a consistent snapshot even while the app is writing (plain file copy could not).
+    snap = os.path.join(folder, "inventory.db")
+    src = db.connect()
+    dst = sqlite3.connect(snap)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    zip_path = os.path.join(folder, "backup.zip")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(snap, "inventory.db")
+        for name in sorted(os.listdir(db.PHOTO_DIR)):
+            full = os.path.join(db.PHOTO_DIR, name)
+            if os.path.isfile(full):
+                z.write(full, "photos/" + name, compress_type=zipfile.ZIP_STORED)   # photos are already compressed
+    return zip_path
+
+
 @app.get("/api/backup.zip")
 def backup_zip():
     """Download a full backup: a consistent copy of the database plus every photo, in one zip."""
     tmp = tempfile.mkdtemp(prefix="flipr-backup-")
     try:
-        # sqlite's backup API gives a consistent snapshot even while the app is writing (plain file copy could not).
-        snap = os.path.join(tmp, "inventory.db")
-        src = db.connect()
-        dst = sqlite3.connect(snap)
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-        zip_path = os.path.join(tmp, "backup.zip")
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(snap, "inventory.db")
-            for name in sorted(os.listdir(db.PHOTO_DIR)):
-                full = os.path.join(db.PHOTO_DIR, name)
-                if os.path.isfile(full):
-                    z.write(full, "photos/" + name, compress_type=zipfile.ZIP_STORED)   # photos are already compressed
+        zip_path = build_backup(tmp)
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     stamp = datetime.now().strftime("%Y-%m-%d")
     return FileResponse(zip_path, media_type="application/zip", filename=f"flipr-backup-{stamp}.zip",
                         background=BackgroundTask(shutil.rmtree, tmp, True))     # delete the temp folder after sending
+
+
+# ------------------------------------------------------------------ restore from a backup zip
+MAX_RESTORE_BYTES = int(os.environ.get("MAX_RESTORE_MB", "2048")) * 1024 * 1024
+SAFETY_KEEP = 5                                                 # how many "before restore" safety copies to keep
+PHOTO_NAME = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$")
+REQUIRED_TABLES = {"items", "sales", "platforms", "categories", "fields", "photos"}
+
+
+def read_backup(upload_path, work):
+    """Check an uploaded backup zip and unpack it into `work`. Returns (db_file, photos_folder, info). Raises 400 if not usable."""
+    try:
+        z = zipfile.ZipFile(upload_path)
+    except zipfile.BadZipFile:
+        raise HTTPException(400, "This is not a zip file. Choose a flipr-backup-....zip file.")
+    with z:
+        infos = [i for i in z.infolist() if not i.is_dir()]
+        names = [i.filename for i in infos]
+        if "inventory.db" not in names:
+            raise HTTPException(400, "This zip has no inventory.db, so it is not a Flipr backup.")
+        photos = [i for i in infos if i.filename != "inventory.db"]
+        for i in photos:                                        # only photos/<plain name>; blocks ../ tricks and surprises
+            folder, _, name = i.filename.partition("/")
+            if folder != "photos" or not PHOTO_NAME.match(name):
+                raise HTTPException(400, f"Unexpected file in the backup: {i.filename}")
+        if sum(i.file_size for i in infos) > MAX_RESTORE_BYTES:
+            raise HTTPException(413, "The backup is too large to restore (limit is MAX_RESTORE_MB).")
+        db_file = os.path.join(work, "inventory.db")
+        photo_dir = os.path.join(work, "photos")
+        os.makedirs(photo_dir)
+        for i in infos:
+            target = db_file if i.filename == "inventory.db" else os.path.join(photo_dir, i.filename.split("/", 1)[1])
+            with z.open(i) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    # the database itself must be healthy and not newer than this version of Flipr
+    try:
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        try:
+            ok = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("items", "sales")} if REQUIRED_TABLES <= tables else {}
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        raise HTTPException(400, "The database inside this backup is damaged or unreadable.")
+    if not ok or not REQUIRED_TABLES <= tables:
+        raise HTTPException(400, "The database inside this backup is damaged or incomplete.")
+    if version > db.SCHEMA_VERSION:
+        raise HTTPException(400, f"This backup is from a newer Flipr (schema v{version}). Update Flipr first, then restore.")
+    return db_file, photo_dir, {"items": counts["items"], "sales": counts["sales"], "photos": sum(1 for i in photos if not i.filename.rsplit(".", 1)[0].endswith("_t")), "schema_version": version}
+
+
+@app.post("/api/restore")
+def restore_backup(file: UploadFile = File(...)):
+    """Replace ALL current data (database + photos) with a backup zip. A safety copy of today's data is saved first."""
+    work = tempfile.mkdtemp(prefix="flipr-restore-", dir=db.DATA_DIR)      # same disk as the photos folder so the swap is a rename
+    try:
+        upload_path = os.path.join(work, "upload.zip")
+        size = 0
+        with open(upload_path, "wb") as out:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_RESTORE_BYTES:
+                    raise HTTPException(413, "The file is too large to restore (limit is MAX_RESTORE_MB).")
+                out.write(chunk)
+        db_file, photo_dir, info = read_backup(upload_path, os.path.join(work, "unpacked"))
+
+        # nothing is touched until the upload is proven good; now keep a way back
+        safety_dir = os.path.join(db.DATA_DIR, "safety")
+        os.makedirs(safety_dir, exist_ok=True)
+        safety = os.path.join(safety_dir, f"before-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
+        shutil.move(build_backup(work), safety)
+        for old in sorted(os.listdir(safety_dir))[:-SAFETY_KEEP]:
+            os.remove(os.path.join(safety_dir, old))
+
+        # database: copy the backup's pages into the live database in one transaction (no file swapping under the WAL)
+        src = sqlite3.connect(db_file)
+        dst = db.connect()
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        # photos: swap the whole folder by rename, then drop the old one
+        old_photos = os.path.join(work, "old-photos")
+        os.rename(db.PHOTO_DIR, old_photos)
+        os.rename(photo_dir, db.PHOTO_DIR)
+        db.init_db()                                              # upgrades an older backup to the current schema
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return dict(info, safety_copy=os.path.relpath(safety, db.DATA_DIR))
 
 
 # ------------------------------------------------------------------ static UI + photos

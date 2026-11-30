@@ -79,6 +79,7 @@ This binds to `127.0.0.1` so it is only reachable through a reverse proxy (see b
 | `APP_PASSWORD` | environment / `docker-compose.yml` | Require a login (HTTP basic auth, any username). Off by default. |
 | `TZ` | `docker-compose.yml` | Time zone, default `America/Toronto`. |
 | `MAX_UPLOAD_MB` | environment | Largest single photo accepted, default 25. |
+| `MAX_RESTORE_MB` | environment | Largest backup zip Settings → Data can restore, default 2048. |
 | `DATA_DIR` | environment | Where the database and photos live. |
 | `ports` | `docker-compose.yml` | Change `8000:8000` to use another host port. |
 | `FLIPR_UID` / `FLIPR_GID` | environment | User that owns `./data` (Docker only). |
@@ -116,6 +117,8 @@ docker compose start
 ```
 
 **Restore:** stop Flipr, extract the archive so `./data` contains `inventory.db` and `photos/`, then start it again.
+
+**Easier, from the app:** *Settings → Data → Download backup* saves a zip (database + photos) while Flipr keeps running, and *Restore from backup…* loads one again. Restore replaces everything, after saving a safety copy of the current data in `data/safety/` (the newest 5 are kept). A backup made by an older Flipr is upgraded automatically; one from a newer Flipr is refused. If the reverse proxy limits upload size, raise it (nginx: `client_max_body_size`).
 
 ## Updating
 

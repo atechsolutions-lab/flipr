@@ -40,6 +40,7 @@ Edit `docker-compose.yml`:
 | `APP_PASSWORD` | Uncomment to require a login (HTTP basic auth, any username). |
 | `TZ` | Time zone (default `America/Toronto`). |
 | `MAX_UPLOAD_MB` | Largest single photo accepted (default 25). |
+| `MAX_RESTORE_MB` | Largest backup zip that can be restored from Settings → Data (default 2048). |
 | `ports` | Change `8000:8000` to use another host port. |
 | `./data:/data` | Database and photos. Back this folder up. (`:Z` is for SELinux hosts like RHEL; harmless elsewhere.) |
 | `FLIPR_UID` / `FLIPR_GID` | Run as the user that owns `./data` (default 1000). |
@@ -84,6 +85,8 @@ docker compose stop && tar czf flipr-backup-$(date +%F).tgz data && docker compo
 # update (pulls from GitHub, rebuilds, restarts)
 ./upgrade.sh
 ```
+Or use **Settings → Data**: *Download backup* (zip of database + photos) and *Restore from backup…* (saves a safety copy first, in `data/safety/`).
+
 **Upgrading from an older Flipr:** the first start converts the database automatically (money to cents, many sales per item)
 and keeps your old file next to it as `data/inventory.db.v1.bak` (or `.v2.bak`).
 

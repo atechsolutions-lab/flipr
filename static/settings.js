@@ -353,5 +353,41 @@ async function dataTab(body) {
       stat('Schema version', d.schema_version)),
     h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
     h('p', {}, h('a', { class: 'btn', href: '/api/backup.zip' }, icon('download'), 'Download backup (database + photos)')),
-    h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')));
+    h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')),
+    restoreCard());
+}
+
+/* Restore: pick a backup zip, confirm, upload. The server keeps a safety copy of today's data first. */
+function restoreCard() {
+  const status = h('p', { class: 'muted', 'aria-live': 'polite' });
+  const pickBtn = h('button', { class: 'danger' }, icon('upload'), 'Restore from backup…');
+  const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, onchange: async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const sure = await confirmModal(`This replaces ALL current items, sales, settings and photos with the contents of "${f.name}". `
+      + 'A safety copy of today\'s data is saved first, but the app will show the restored data right away. Continue?',
+      { title: 'Restore from backup?', confirmLabel: 'Restore', danger: true });
+    if (!sure) return;
+    pickBtn.disabled = true;
+    status.textContent = 'Restoring… this can take a minute for a big backup.';
+    try {
+      const fd = new FormData();
+      fd.append('file', f);
+      const res = await fetch('/api/restore', { method: 'POST', body: fd });
+      if (!res.ok) throw new Error(await errorText(res));
+      const r = await res.json();
+      S.meta = null;                                           // everything may have changed: reload it all
+      toast(`Restored ${r.items} items, ${r.sales} sales, ${r.photos} photos`);
+      route();
+    } catch (err) {
+      status.textContent = '';
+      pickBtn.disabled = false;
+      toast(err.message, true);
+    }
+  } });
+  pickBtn.onclick = () => fileInput.click();
+  return h('div', { class: 'card' }, h('h2', {}, 'Restore'),
+    h('p', { class: 'muted' }, 'Load a backup zip made with "Download backup". It replaces everything currently in the app. The last few "before restore" safety copies stay in the data folder under safety/.'),
+    h('p', {}, pickBtn, fileInput), status);
 }

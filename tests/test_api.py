@@ -1,5 +1,8 @@
 import io
 import os
+import sqlite3
+import tempfile
+import zipfile
 from datetime import date, timedelta
 
 from PIL import Image
@@ -256,6 +259,111 @@ def test_dashboard_counts_stale_items(client, make_item):
     client.patch("/api/settings", json={"stale_days": 3650})
     assert client.get("/api/dashboard").json()["stale_count"] < before
     client.patch("/api/settings", json={"stale_days": 60})
+
+
+def make_zip(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def restore(client, data, name="backup.zip"):
+    return client.post("/api/restore", files={"file": (name, data, "application/zip")})
+
+
+def test_restore_brings_back_items_and_photos(client, make_item):
+    keep = make_item(title="Restore keeps me")
+    photo = client.post(f"/api/items/{keep['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))]).json()[0]
+    backup = client.get("/api/backup.zip").content
+
+    gone = make_item(title="Added after the backup")
+    client.delete(f"/api/items/{keep['id']}")                          # also deletes the photo files
+    assert not os.path.exists(os.path.join(db.PHOTO_DIR, photo["filename"]))
+
+    r = restore(client, backup)
+    assert r.status_code == 200, r.text
+    assert r.json()["items"] >= 1 and r.json()["photos"] >= 1
+    assert client.get(f"/api/items/{keep['id']}").status_code == 200   # back
+    assert client.get(f"/api/items/{gone['id']}").status_code == 404   # created after the backup: gone
+    assert os.path.exists(os.path.join(db.PHOTO_DIR, photo["filename"]))
+    assert client.get("/photos/" + photo["filename"]).status_code == 200
+    safety = os.path.join(db.DATA_DIR, "safety")
+    assert any(n.startswith("before-restore-") for n in os.listdir(safety))     # a way back was saved
+    assert client.get("/api/meta").status_code == 200                           # app still healthy afterwards
+
+
+def test_restore_safety_copy_holds_the_replaced_data(client, make_item):
+    backup = client.get("/api/backup.zip").content
+    marker = make_item(title="Only in the safety copy")
+    assert restore(client, backup).status_code == 200
+    safety = os.path.join(db.DATA_DIR, "safety")
+    newest = sorted(os.listdir(safety))[-1]
+    with zipfile.ZipFile(os.path.join(safety, newest)) as z, tempfile.TemporaryDirectory() as d:
+        z.extract("inventory.db", d)
+        conn = sqlite3.connect(os.path.join(d, "inventory.db"))
+        assert conn.execute("SELECT COUNT(*) FROM items WHERE id = ?", (marker["id"],)).fetchone()[0] == 1
+        conn.close()
+
+
+def test_restore_rejects_bad_uploads_and_changes_nothing(client, make_item):
+    it = make_item(title="Must survive bad restores")
+    backup = client.get("/api/backup.zip").content
+    with zipfile.ZipFile(io.BytesIO(backup)) as z:
+        good_db = z.read("inventory.db")
+    bad_cases = {
+        "not a zip": b"hello",
+        "no database": make_zip({"readme.txt": "x"}),
+        "path trick": make_zip({"inventory.db": good_db, "photos/../evil.jpg": "x"}),
+        "odd file": make_zip({"inventory.db": good_db, "photos/run.sh": "x"}),
+        "damaged db": make_zip({"inventory.db": b"this is not sqlite" * 100}),
+        "empty db": make_zip({"inventory.db": b""}),
+    }
+    for label, data in bad_cases.items():
+        r = restore(client, data)
+        assert r.status_code == 400, f"{label}: {r.status_code} {r.text}"
+        assert isinstance(r.json()["detail"], str)
+    assert client.get(f"/api/items/{it['id']}").status_code == 200
+
+
+def test_restore_rejects_backup_from_a_newer_flipr(client, tmp_path):
+    backup = client.get("/api/backup.zip").content
+    with zipfile.ZipFile(io.BytesIO(backup)) as z:
+        (tmp_path / "inventory.db").write_bytes(z.read("inventory.db"))
+    conn = sqlite3.connect(tmp_path / "inventory.db")
+    conn.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+    conn.commit()
+    conn.close()
+    r = restore(client, make_zip({"inventory.db": (tmp_path / "inventory.db").read_bytes()}))
+    assert r.status_code == 400 and "newer" in r.json()["detail"]
+
+
+def test_restore_upgrades_an_older_backup(client, tmp_path):
+    backup = client.get("/api/backup.zip").content
+    with zipfile.ZipFile(io.BytesIO(backup)) as z:
+        (tmp_path / "inventory.db").write_bytes(z.read("inventory.db"))
+    conn = sqlite3.connect(tmp_path / "inventory.db")
+    conn.execute("DROP TABLE settings")                                   # what a v4 backup looks like
+    conn.execute("PRAGMA user_version = 4")
+    conn.commit()
+    conn.close()
+    r = restore(client, make_zip({"inventory.db": (tmp_path / "inventory.db").read_bytes()}))
+    assert r.status_code == 200, r.text
+    assert client.get("/api/meta").json()["settings"]["currency"]        # settings table is back, app works
+    live = db.connect()
+    assert live.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    live.close()
+
+
+def test_restore_requires_password(client, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert restore(client, b"x").status_code == 401
+
+
+def test_restore_leaves_no_temp_folders_behind(client):
+    assert restore(client, client.get("/api/backup.zip").content).status_code == 200
+    assert not [n for n in os.listdir(db.DATA_DIR) if n.startswith("flipr-restore-")]
 
 
 def test_data_info_counts_and_sizes(client, make_item):
