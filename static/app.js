@@ -54,6 +54,8 @@ const ICONS = {
   'arrow-left': 'M19 12H5 M12 19l-7-7 7-7',
   external: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14L21 3',
   pin: 'M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  archive: 'M21 8v13H3V8 M1 3h22v5H1z M10 12h4',
+  undo: 'M3 7v6h6 M3 13a9 9 0 1 0 3-7.7L3 8',
   trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
 };
 function icon(name, cls) {
@@ -575,7 +577,7 @@ async function uploadPhotos(itemId, files) {
 /* ---------- listings (where the item is for sale) ---------- */
 function listingsCard(item) {
   const box = h('div', { class: 'card' });
-  const platforms = S.meta.platforms;
+  const platforms = S.meta.platforms.filter((p) => !p.archived);          // archived platforms are not offered for new listings
   function render() {
     box.innerHTML = '';
     box.append(h('h2', {}, 'Listings'));
@@ -623,7 +625,7 @@ function salesCard(item) {
 /* The sale form (new or edit) with a live fee / profit preview. */
 function openSaleModal(item, sale) {
   if (!needSaved()) return;
-  const platforms = S.meta.platforms;
+  const platforms = S.meta.platforms.filter((p) => !p.archived || (sale && p.id === sale.platform_id));   // an old sale keeps its platform
   const maxQty = item.remaining + (sale ? sale.quantity : 0);
   const startPlat = sale ? platforms.find((p) => p.id === sale.platform_id)
     : (platforms.find((p) => item.listings.some((l) => l.platform === p.name && l.active)) || platforms[0]);

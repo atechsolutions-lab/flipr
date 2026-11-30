@@ -92,7 +92,16 @@ def now():
 
 
 def platform_out(p):
-    return {"id": p["id"], "name": p["name"], "fee_pct": p["fee_pct"], "fee_fixed": to_dollars(p["fee_fixed_cents"])}
+    # uses = listings + sales that point at this platform (only filled in by /api/meta)
+    return {"id": p["id"], "name": p["name"], "fee_pct": p["fee_pct"], "fee_fixed": to_dollars(p["fee_fixed_cents"]),
+            "archived": bool(p["archived"]), "uses": p.get("uses", 0)}
+
+
+def check_platform_open(conn, platform_id, keep_id=None):
+    """A new listing or sale cannot use an archived platform (an existing sale may keep the one it already has)."""
+    p = need(conn, "SELECT id, name, archived FROM platforms WHERE id=?", (platform_id,), "Platform")
+    if p["archived"] and platform_id != keep_id:
+        raise HTTPException(409, f"{p['name']} is archived. Restore it in Settings first.")
 
 
 # ------------------------------------------------------------------ meta (everything the UI needs to boot)
@@ -135,7 +144,9 @@ def meta():
             "categories": get_categories(conn),
             "fields": get_fields(conn),
             "lists": get_lists(conn),
-            "platforms": [platform_out(p) for p in rows(conn, "SELECT * FROM platforms ORDER BY id")],
+            "platforms": [platform_out(p) for p in rows(conn, """SELECT p.*,
+                (SELECT COUNT(*) FROM listings WHERE platform_id = p.id) + (SELECT COUNT(*) FROM sales WHERE platform_id = p.id) AS uses
+                FROM platforms p ORDER BY p.id""")],
         }
 
 
@@ -451,7 +462,8 @@ def update_platform(pid: int, body: sc.PlatformUpdate):
             raise HTTPException(409, "Platform already exists")
         pct = body.fee_pct if body.fee_pct is not None else p["fee_pct"]
         fixed = to_cents(body.fee_fixed) if "fee_fixed" in body.model_fields_set else p["fee_fixed_cents"]
-        conn.execute("UPDATE platforms SET name=?, fee_pct=?, fee_fixed_cents=? WHERE id=?", (name, pct, fixed or 0, pid))
+        archived = (1 if body.archived else 0) if body.archived is not None else p["archived"]
+        conn.execute("UPDATE platforms SET name=?, fee_pct=?, fee_fixed_cents=?, archived=? WHERE id=?", (name, pct, fixed or 0, archived, pid))
         return {"ok": True}
 
 
@@ -827,7 +839,7 @@ def reorder_photos(item_id: int, body: sc.ReorderIn):
 def add_listing(item_id: int, body: sc.ListingCreate):
     with db.session() as conn:
         item = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
-        need(conn, "SELECT id FROM platforms WHERE id=?", (body.platform_id,), "Platform")
+        check_platform_open(conn, body.platform_id)
         conn.execute("INSERT INTO listings (item_id, platform_id, url, price_cents, listed_at, active) VALUES (?,?,?,?,?,1)",
                      (item_id, body.platform_id, body.url, to_cents(body.price), (body.listed_at or date.today()).isoformat()))
         if item["status"] in ("acquired", "ready"):   # listing it means it is now listed
@@ -855,10 +867,10 @@ def delete_listing(listing_id: int):
 
 
 # ------------------------------------------------------------------ sales (an item can have many)
-def sale_columns(conn, body: sc.SaleIn):
+def sale_columns(conn, body: sc.SaleIn, keep_platform_id=None):
     """Validate a sale and compute its fee: (price + shipping charged) x pct + fixed, unless a total fee is given."""
     if body.platform_id:
-        need(conn, "SELECT id FROM platforms WHERE id=?", (body.platform_id,), "Platform")
+        check_platform_open(conn, body.platform_id, keep_platform_id)
     sold = to_cents(body.sold_price)
     ship_charged = to_cents(body.shipping_charged) or 0
     fixed = to_cents(body.fee_fixed) or 0
@@ -894,7 +906,7 @@ def update_sale(sale_id: int, body: sc.SaleIn):
         sale = need(conn, "SELECT * FROM sales WHERE id=?", (sale_id,), "Sale")
         item = need(conn, "SELECT * FROM items WHERE id=?", (sale["item_id"],), "Item")
         check_units(conn, item, body.quantity, exclude_sale_id=sale_id)
-        v = sale_columns(conn, body)
+        v = sale_columns(conn, body, keep_platform_id=sale["platform_id"])
         conn.execute(f"UPDATE sales SET {', '.join(k + '=?' for k in v)} WHERE id=?", list(v.values()) + [sale_id])
         sync_status(conn, item["id"])
         return load_items(conn, item["id"])[0]

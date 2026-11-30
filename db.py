@@ -1,7 +1,7 @@
 """Database layer: SQLite schema, migration, connection helper and first-run seed data.
 
 Kept deliberately simple and linear: plain sqlite3, no ORM.
-Schema version is stored in PRAGMA user_version:  2 = current (money in cents, many sales per item).
+Schema version is stored in PRAGMA user_version:  4 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms).
 """
 import json
 import os
@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -64,7 +64,8 @@ TABLES = {
             id              INTEGER PRIMARY KEY,
             name            TEXT NOT NULL UNIQUE COLLATE NOCASE,
             fee_pct         REAL NOT NULL DEFAULT 0,        -- percent of (sold price + shipping charged)
-            fee_fixed_cents INTEGER NOT NULL DEFAULT 0      -- flat fee per sale
+            fee_fixed_cents INTEGER NOT NULL DEFAULT 0,     -- flat fee per sale
+            archived        INTEGER NOT NULL DEFAULT 0      -- 1 = hidden from the pickers, old listings/sales keep the name
         )""",
     "items": """
         CREATE TABLE IF NOT EXISTS {t} (
@@ -256,6 +257,8 @@ def init_db():
                 migrate_v1_to_v2(raw)
             if version < 3:
                 migrate_v2_to_v3(raw)
+            if version < 4:
+                migrate_v3_to_v4(raw)
     finally:
         raw.close()
 
@@ -370,6 +373,15 @@ def migrate_v2_to_v3(conn):
     bad = conn.execute("PRAGMA foreign_key_check").fetchall()
     if bad:
         raise RuntimeError(f"Migration left broken references: {bad[:3]}")
+
+
+def migrate_v3_to_v4(conn):
+    """v4 lets a platform be archived instead of deleted (one new column, existing rows stay active)."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(platforms)")]
+    if "archived" not in cols:                          # a v1 -> v4 upgrade already built the table with it
+        conn.execute("ALTER TABLE platforms ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.commit()
 
 
 def seed(conn):

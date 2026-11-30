@@ -216,6 +216,8 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 }
 
 /* spacing helpers (keep these last so they win over component margins) */
+.row-actions { display: flex; gap: var(--s-2); }
+.saved-flag { color: var(--good); margin-left: var(--s-2); font-weight: 600; }
 .mt { margin-top: var(--s-3); } .mt-lg { margin-top: var(--s-5); }
 .mb { margin-bottom: var(--s-3); } .mb-lg { margin-bottom: var(--s-5); }
 .my { margin: var(--s-3) 0; }

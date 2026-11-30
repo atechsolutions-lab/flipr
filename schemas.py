@@ -164,3 +164,4 @@ class PlatformUpdate(Base):
     name: Optional[Name] = None
     fee_pct: Optional[Annotated[float, Field(ge=0, le=100)]] = None
     fee_fixed: Money = None
+    archived: Optional[bool] = None

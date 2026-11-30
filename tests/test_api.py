@@ -189,6 +189,39 @@ def test_backup_zip_has_database_and_photos(client, make_item):
         conn.close()
 
 
+def platform(client, name):
+    return next(p for p in client.get("/api/meta").json()["platforms"] if p["name"] == name)
+
+
+def test_platform_usage_count_and_archive(client, make_item):
+    made = client.post("/api/platforms", json={"name": "Archive Test", "fee_pct": 5}).json()
+    assert platform(client, "Archive Test")["uses"] == 0 and platform(client, "Archive Test")["archived"] is False
+    it = make_item(title="On archive test")
+    assert client.post(f"/api/items/{it['id']}/listings", json={"platform_id": made["id"], "price": 10}).status_code == 200
+    assert platform(client, "Archive Test")["uses"] == 1
+    assert client.delete(f"/api/platforms/{made['id']}").status_code == 409          # in use: archive instead
+
+    assert client.patch(f"/api/platforms/{made['id']}", json={"archived": True}).status_code == 200
+    assert platform(client, "Archive Test")["archived"] is True
+    other = make_item(title="Second")
+    assert client.post(f"/api/items/{other['id']}/listings", json={"platform_id": made["id"]}).status_code == 409
+    sale = {"quantity": 1, "sold_price": 20, "fee_pct": 5, "platform_id": made["id"]}
+    assert client.post(f"/api/items/{other['id']}/sales", json=sale).status_code == 409
+
+    assert client.patch(f"/api/platforms/{made['id']}", json={"archived": False}).status_code == 200
+    assert client.post(f"/api/items/{other['id']}/sales", json=sale).status_code == 200
+
+
+def test_existing_sale_keeps_archived_platform(client, make_item):
+    made = client.post("/api/platforms", json={"name": "Keep Me", "fee_pct": 1}).json()
+    it = make_item(title="Keeps platform")
+    sale = {"quantity": 1, "sold_price": 20, "fee_pct": 1, "platform_id": made["id"]}
+    r = client.post(f"/api/items/{it['id']}/sales", json=sale).json()
+    sale_id = r["sales"][0]["id"]
+    client.patch(f"/api/platforms/{made['id']}", json={"archived": True})
+    assert client.put(f"/api/sales/{sale_id}", json={**sale, "sold_price": 25}).status_code == 200    # editing is still fine
+
+
 def test_data_info_counts_and_sizes(client, make_item):
     it = make_item(title="Count me")
     client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))])

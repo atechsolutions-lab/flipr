@@ -76,7 +76,7 @@ def test_per_category_fields_become_one_shared_library(tmp_path, monkeypatch):
     db.init_db()
 
     conn = db.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     fields = {r["label"]: r for r in conn.execute("SELECT * FROM fields")}
     assert set(fields) == {"Brand", "Capacity", "Capacity (RAM)"}            # identical Brand merged, clashing Capacity kept apart
     assert fields["Capacity (RAM)"]["key"] == "capacity_2"
@@ -85,4 +85,26 @@ def test_per_category_fields_become_one_shared_library(tmp_path, monkeypatch):
     import json
     assert json.loads(conn.execute("SELECT specs FROM items WHERE id=10").fetchone()["specs"]) == {"brand": "Kingston", "capacity_2": 20}
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.close()
+
+
+def test_v3_database_gets_archivable_platforms(tmp_path, monkeypatch):
+    """A v3 database upgrades to v4: platforms gain an archived column (everything stays active)."""
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "inventory.db"))
+    monkeypatch.setattr(db, "PHOTO_DIR", str(tmp_path / "photos"))
+    db.init_db()                                                      # fresh current-version database
+    raw = sqlite3.connect(db.DB_PATH)
+    raw.execute("ALTER TABLE platforms DROP COLUMN archived")         # make it look like v3
+    raw.execute("PRAGMA user_version = 3")
+    raw.commit()
+    raw.close()
+
+    db.init_db()
+
+    assert (tmp_path / "inventory.db.v3.bak").exists()
+    conn = db.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    rows = conn.execute("SELECT archived FROM platforms").fetchall()
+    assert rows and all(r["archived"] == 0 for r in rows)
     conn.close()

@@ -232,16 +232,40 @@ function categoriesTab(body) {
 
 /* ---------------------------------------------------------------- platforms */
 function platformsTab(body) {
+  const active = S.meta.platforms.filter((p) => !p.archived);
+  const archived = S.meta.platforms.filter((p) => p.archived);
+  const usedText = (p) => (p.uses ? `Used by ${p.uses} listing${p.uses === 1 ? '' : 's'} / sale${p.uses === 1 ? '' : 's'}` : 'Not used yet');
+
   const card = h('div', { class: 'card' }, h('h2', {}, 'Platforms & fees'),
     h('p', { class: 'muted' }, 'Fee = (sold price + shipping paid by buyer) × fee % + fixed fee. These are only defaults — you can override the fee on each sale. Check them against your real eBay rates.'));
-  S.meta.platforms.forEach((p) => {
-    const save = (patch) => guard(async () => { await api('PATCH', `/api/platforms/${p.id}`, patch); toast('Saved'); });
-    card.append(h('div', { class: 'grid end mb' },
+
+  active.forEach((p) => {
+    const flag = h('span', { class: 'saved-flag', 'aria-live': 'polite' });           // "Saved" shows next to the row you just edited
+    const save = async (patch) => {
+      const r = await guard(() => api('PATCH', `/api/platforms/${p.id}`, patch));
+      if (!r) return;
+      await loadMeta();
+      flag.textContent = 'Saved';
+      setTimeout(() => { flag.textContent = ''; }, 2000);
+    };
+    const archive = async () => {
+      if (!(await confirmModal(`Archive ${p.name}? It disappears from the platform pickers, old listings and sales keep it, and you can restore it any time.`, { title: 'Archive platform?', confirmLabel: 'Archive' }))) return;
+      if (await guard(() => api('PATCH', `/api/platforms/${p.id}`, { archived: true }))) route();
+    };
+    const remove = async () => {
+      if (!(await confirmDelete(`Delete ${p.name}? Nothing uses it, so no data is lost.`, 'Delete platform?'))) return;
+      if (await guard(() => api('DELETE', `/api/platforms/${p.id}`))) route();
+    };
+    card.append(h('div', { class: 'grid end' },
       h('label', { class: 'f' }, 'Name', h('input', { type: 'text', value: p.name, onchange: (e) => save({ name: e.target.value }) })),
       h('label', { class: 'f' }, 'Fee %', h('input', { type: 'number', step: 'any', value: p.fee_pct, onchange: (e) => save({ fee_pct: e.target.value }) })),
       h('label', { class: 'f' }, 'Fixed fee', h('input', { type: 'number', step: 'any', value: p.fee_fixed, onchange: (e) => save({ fee_fixed: e.target.value }) })),
-      h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete ${p.name}?`, 'Delete platform?'))) return; const r = await guard(() => api('DELETE', `/api/platforms/${p.id}`)); if (r) route(); } }, icon('trash'), 'Delete')));
+      h('div', { class: 'row-actions' },
+        h('button', { onclick: archive }, icon('archive'), 'Archive'),
+        p.uses ? null : h('button', { class: 'danger', onclick: remove }, icon('trash'), 'Delete'))),
+      h('div', { class: 'sub mb' }, usedText(p), flag));
   });
+
   const name = h('input', { type: 'text' });
   const pct = h('input', { type: 'number', step: 'any' });
   const fixed = h('input', { type: 'number', step: 'any' });
@@ -249,6 +273,15 @@ function platformsTab(body) {
     h('div', { class: 'grid end' }, field('Name', name), field('Fee %', pct), field('Fixed fee', fixed),
       h('button', { class: 'primary', onclick: () => guard(async () => { await api('POST', '/api/platforms', { name: name.value, fee_pct: pct.value, fee_fixed: fixed.value }); route(); }) }, icon('plus'), 'Add platform')));
   body.append(card);
+
+  if (archived.length) {
+    const box = h('div', { class: 'card' }, h('h2', {}, 'Archived platforms'),
+      h('p', { class: 'muted' }, 'Hidden from the pickers. Restore one to use it again.'));
+    archived.forEach((p) => box.append(h('div', { class: 'mini' },
+      h('div', { class: 'grow' }, h('div', { class: 'title' }, p.name), h('div', { class: 'sub' }, `${p.fee_pct}% + ${money(p.fee_fixed)} · ${usedText(p)}`)),
+      h('button', { onclick: async () => { if (await guard(() => api('PATCH', `/api/platforms/${p.id}`, { archived: false }))) route(); } }, icon('undo'), 'Restore'))));
+    body.append(box);
+  }
 }
 
 /* ---------------------------------------------------------------- data */
