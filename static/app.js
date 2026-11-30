@@ -12,6 +12,14 @@ const money = (n) => {
   if (moneyFmt.code !== code) moneyFmt = { code, fmt: new Intl.NumberFormat(CURRENCY_LOCALES[code] || 'en-CA', { style: 'currency', currency: code }) };
   return moneyFmt.fmt.format(n);
 };
+/* Does the search text name exactly this item's asset tag? "FL-000042", "fl-42" and "FL42" all find tag FL-000042. */
+function isTagSearch(item, q) {
+  if (!item.asset_tag) return false;
+  const tag = item.asset_tag.toLowerCase();
+  if (tag === q) return true;
+  const m = q.match(/^fl-?(\d+)$/), t = tag.match(/^fl-(\d+)$/);
+  return !!(m && t && Number(m[1]) === Number(t[1]));
+}
 /* In stock for at least the "stale after" setting? (only items still in stock count) */
 const isStale = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0 && i.days_in_stock != null && i.days_in_stock >= S.meta.settings.stale_days;
 const fmtDate = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
@@ -64,6 +72,7 @@ const ICONS = {
   pin: 'M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   archive: 'M21 8v13H3V8 M1 3h22v5H1z M10 12h4',
   undo: 'M3 7v6h6 M3 13a9 9 0 1 0 3-7.7L3 8',
+  printer: 'M6 9V2h12v7 M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 14h12v8H6z',
   trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
 };
 function icon(name, cls) {
@@ -272,10 +281,18 @@ async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || '#/dashboard';
   const [, rawPage, arg] = hash.split('/');
-  const page = ['dashboard', 'inventory', 'settings', 'item'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
+  const page = ['dashboard', 'inventory', 'settings', 'item', 'labels', 'tag'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
+  const oldRule = document.getElementById('label-page-rule'); if (oldRule) oldRule.remove();   // the label page's @page rule must not leak to other pages
+  if (page === 'tag') {                            // someone scanned a QR code: open the item that has this asset tag
+    try {
+      const found = await api('GET', `/api/tag/${encodeURIComponent(decodeURIComponent(arg || ''))}`);
+      if (seq === routeSeq) location.replace(`#/item/${found.id}`);
+    } catch (e) { toast(e.message, true); if (seq === routeSeq) location.replace('#/inventory'); }
+    return;
+  }
   $main().classList.add('busy');                   // dims the old page only if the new one is slow
   document.querySelectorAll('#nav a').forEach((a) => {
-    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : page === 'item' ? 'inventory' : page);
+    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'labels'].includes(page) ? 'inventory' : page);
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -285,7 +302,8 @@ async function route() {
     if (page === 'dashboard') await viewDashboard(view);
     else if (page === 'settings') await viewSettings(view);
     else if (page === 'item') await viewItem(view, arg === 'new' ? null : Number(arg));
-    else await viewInventory(view);                // page is always one of the four known routes here
+    else if (page === 'labels') await viewLabels(view, arg);
+    else await viewInventory(view);                // page is always one of the known routes here
   } catch (e) { view.append(h('div', { class: 'card bad' }, 'Error: ' + e.message)); }
   if (seq !== routeSeq) return;
   const title = view.querySelector('h1');
@@ -349,11 +367,13 @@ async function viewInventory(main) {
 
   function visible() {
     const q = F.q.trim().toLowerCase();
+    const tagHits = q ? items.filter((i) => isTagSearch(i, q)) : [];
+    if (tagHits.length) return tagHits;                // an asset tag (FL-42, fl-000042) jumps straight to that item, whatever the filters say
     return items.filter((i) => {
       if (F.status === 'active' ? !['acquired', 'ready', 'listed'].includes(i.status) : (F.status !== 'all' && i.status !== F.status)) return false;
       if (F.category && String(i.category_id) !== F.category) return false;
       if (!q) return true;
-      const hay = [i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+      const hay = [i.asset_tag, i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
       return q.split(/\s+/).every((w) => hay.includes(w));
     }).sort(SORTS[F.sort][1]);
   }
@@ -369,6 +389,7 @@ async function viewInventory(main) {
         for (const id of ids) await api('PATCH', `/api/items/${id}`, { status: sel.value });
         toast(ids.length < selected.size ? `Updated ${ids.length} (sold items are skipped)` : 'Updated'); route();
       }) }, 'Apply'),
+      h('button', { onclick: () => { location.hash = '#/labels/' + [...selected].join(','); } }, icon('printer'), 'Print labels'),
       h('button', { onclick: () => { selected.clear(); renderRows(); } }, 'Clear'));
   }
 
@@ -394,8 +415,9 @@ async function viewInventory(main) {
         onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); renderBulk(); } })),
       h('td', { class: 'ph' }, i.cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph' }, icon('camera'))),
       h('td', { class: 'main' }, h('div', { class: 'title' }, i.title),
-        h('div', { class: 'sub' }, [i.condition, extraSummary(i)].filter(Boolean).join(' · '),
-          i.location ? [(i.condition || extraSummary(i)) ? ' · ' : '', icon('pin'), ' ' + i.location] : null)),
+        h('div', { class: 'sub' }, h('span', { class: 'tag' }, i.asset_tag), [i.condition, extraSummary(i)].filter(Boolean).length ? ' · ' : '',
+          [i.condition, extraSummary(i)].filter(Boolean).join(' · '),
+          i.location ? [' · ', icon('pin'), ' ' + i.location] : null)),
       h('td', { class: 'cat' }, i.category),
       h('td', { class: 'st' }, h('span', { class: 'badge st-' + i.status }, i.status)),
       h('td', { class: 'qty right' }, i.units_sold > 0 && i.remaining > 0 ? `${i.remaining} / ${i.quantity}` : i.quantity),
@@ -407,7 +429,7 @@ async function viewInventory(main) {
 
   const header = pageHeader('Inventory', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'));
   const controls = h('div', { class: 'bar' },
-    h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search title, specs, serial, notes…', value: F.q, class: 'search', oninput: (e) => { F.q = e.target.value; renderRows(); } }),
+    h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search asset tag, title, specs, serial, notes…', value: F.q, class: 'search', oninput: (e) => { F.q = e.target.value; renderRows(); } }),
     h('select', { 'aria-label': 'Status filter', class: 'filter', value: F.status, onchange: (e) => { F.status = e.target.value; renderRows(); } },
       h('option', { value: 'active' }, 'In stock'), h('option', { value: 'all' }, 'All'), S.meta.statuses.map((s) => h('option', { value: s }, cap(s)))),
     h('select', { 'aria-label': 'Category filter', class: 'filter', value: F.category, onchange: (e) => { F.category = e.target.value; renderRows(); } },
@@ -552,7 +574,10 @@ async function viewItem(main, id) {
 
   /* --- header + layout --- */
   const header = pageHeader(item ? item.title : 'Add item',
-    { back: '#/inventory', badge: item ? h('span', { class: 'badge st-' + item.status }, item.status) : null });
+    { back: '#/inventory', badge: item ? h('span', { class: 'row-actions' }, h('span', { class: 'badge st-' + item.status }, item.status),
+      h('button', { type: 'button', class: 'small', title: 'Copy the asset tag', 'aria-label': 'Copy asset tag ' + item.asset_tag,
+        onclick: async () => { if (await copyText(item.asset_tag)) toast('Copied ' + item.asset_tag); } }, icon('copy'), h('span', { class: 'tag' }, item.asset_tag)),
+      h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a label with a QR code' }, icon('printer'), 'Label')) : null });
   const actions = h('div', { class: 'sticky' },
     h('button', { class: 'primary', onclick: () => save(false) }, item ? 'Save changes' : 'Save item'),
     item ? null : h('button', { onclick: () => save(true) }, 'Save & add another'),

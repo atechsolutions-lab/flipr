@@ -4,6 +4,19 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 1.2.0
+### Added
+- QR code labels. Each label has a QR code, the asset tag and (optionally) the item title. Scanning the QR code with a phone opens that item.
+- Print labels from the item page (Label button) or for many items at once (select them in Inventory, then Print labels). Sizes: sheet of 30 (Avery 5160), plain paper 8 per page, a 2.25 x 1.25 in label printer, and 4 x 6 in. Copies of each, and skipping used spots on a part-used sheet.
+- Settings → General: "Address printed in QR codes", so labels link to an address your phone can reach.
+- New dependency: `segno` (pure-Python QR generator). Rebuild the container (`./upgrade.sh`) to pick it up.
+
+## 1.1.0
+### Added
+- Asset tags: every item gets a unique tag like `FL-000042`. Type it in the Inventory search (`FL-000042`, `fl-42` or `fl42`) to jump straight to that item, even if it is sold or hidden by a filter. The tag shows in the Inventory list and on the item page (with a copy button), is in the CSV export, and can be mapped in the CSV import.
+- Tags are never reused, even after an item is deleted, and cannot be changed by editing an item.
+- Database schema v6: existing items get `FL-<their id>`. A `.v5.bak` copy is kept.
+
 ## 1.0.0
 First numbered release.
 

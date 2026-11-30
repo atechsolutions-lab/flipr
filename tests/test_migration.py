@@ -128,6 +128,34 @@ def test_v4_database_gets_settings_table(tmp_path, monkeypatch):
     assert (tmp_path / "inventory.db.v4.bak").exists()
     conn = db.connect()
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-    assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key <> 'next_asset_no'").fetchone()[0] == 0   # no saved preferences yet
     assert conn.execute("SELECT COUNT(*) FROM platforms").fetchone()[0] == platforms_before
+    conn.close()
+
+
+def test_v5_database_gets_asset_tags(tmp_path, monkeypatch):
+    """A v5 database upgrades to v6: every existing item gets FL-<id> and the counter continues after the highest id."""
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "inventory.db"))
+    monkeypatch.setattr(db, "PHOTO_DIR", str(tmp_path / "photos"))
+    db.init_db()
+    raw = sqlite3.connect(db.DB_PATH)
+    cat = raw.execute("SELECT id FROM categories LIMIT 1").fetchone()[0]
+    for n in (1, 2, 7):
+        raw.execute("INSERT INTO items (id, title, category_id) VALUES (?, ?, ?)", (n, f"Item {n}", cat))
+    raw.execute("DROP INDEX idx_items_asset_tag")
+    raw.execute("ALTER TABLE items DROP COLUMN asset_tag")                  # make it look like v5
+    raw.execute("DELETE FROM settings WHERE key = 'next_asset_no'")
+    raw.execute("PRAGMA user_version = 5")
+    raw.commit()
+    raw.close()
+
+    db.init_db()
+
+    assert (tmp_path / "inventory.db.v5.bak").exists()
+    conn = db.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    tags = dict(conn.execute("SELECT id, asset_tag FROM items").fetchall())
+    assert tags == {1: "FL-000001", 2: "FL-000002", 7: "FL-000007"}
+    assert conn.execute("SELECT value FROM settings WHERE key = 'next_asset_no'").fetchone()[0] == "8"
     conn.close()

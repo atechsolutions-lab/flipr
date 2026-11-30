@@ -1,7 +1,7 @@
 """Database layer: SQLite schema, migration, connection helper and first-run seed data.
 
 Kept deliberately simple and linear: plain sqlite3, no ORM.
-Schema version is stored in PRAGMA user_version:  5 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms, v5 settings table).
+Schema version is stored in PRAGMA user_version:  5 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms, v5 settings table, v6 asset tags).
 """
 import json
 import os
@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -76,6 +76,7 @@ TABLES = {
     "items": """
         CREATE TABLE IF NOT EXISTS {t} (
             id              INTEGER PRIMARY KEY,
+            asset_tag       TEXT,           -- FL-000042: unique, never reused, what you search for (unique index in create_schema)
             title           TEXT NOT NULL,
             category_id     INTEGER NOT NULL REFERENCES categories(id),
             status          TEXT NOT NULL DEFAULT 'acquired',
@@ -267,6 +268,8 @@ def init_db():
                 migrate_v3_to_v4(raw)
             if version < 5:
                 migrate_v4_to_v5(raw)
+            if version < 6:
+                migrate_v5_to_v6(raw)
     finally:
         raw.close()
 
@@ -281,6 +284,8 @@ def create_schema(conn):
     conn.executescript(STATIC_SCHEMA)
     for name, ddl in TABLES.items():
         conn.execute(ddl.format(t=name))
+    # asset tags are unique (ignoring case); items without one yet (NULL) do not clash
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_items_asset_tag ON items(asset_tag COLLATE NOCASE)")
 
 
 V2_TABLES = ("platforms", "items", "listings", "sales")
@@ -396,6 +401,20 @@ def migrate_v4_to_v5(conn):
     """v5 adds the settings table (defaults for new items/sales, currency, stale threshold). No existing data changes."""
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("PRAGMA user_version = 5")
+    conn.commit()
+
+
+def migrate_v5_to_v6(conn):
+    """v6 gives every item an asset tag like FL-000042 (built from its id, so existing items keep a stable number).
+    The next number to hand out is saved in settings, so a tag is never reused after an item is deleted."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
+    if "asset_tag" not in cols:
+        conn.execute("ALTER TABLE items ADD COLUMN asset_tag TEXT")
+    conn.execute("UPDATE items SET asset_tag = printf('FL-%06d', id) WHERE asset_tag IS NULL")
+    top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM items").fetchone()[0]
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('next_asset_no', ?)", (str(top + 1),))
+    conn.execute("PRAGMA user_version = 6")
     conn.commit()
 
 

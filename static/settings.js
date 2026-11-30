@@ -40,13 +40,17 @@ function generalTab(body) {
     Object.keys(CURRENCY_LOCALES).map((c) => h('option', { value: c, selected: c === cur.currency }, c)));
   const stale = h('input', { type: 'number', min: '1', max: '3650', step: '1', value: cur.stale_days,
     onchange: (e) => save({ stale_days: e.target.value }, () => { e.target.value = S.meta.settings.stale_days; }) });
+  const address = h('input', { type: 'url', placeholder: 'https://flipr.example.com (leave empty to use the address in your browser)', value: cur.public_url,
+    onchange: (e) => save({ public_url: e.target.value }, () => { e.target.value = S.meta.settings.public_url; }) });
   body.append(h('div', { class: 'card' }, h('h2', {}, 'General', flag),
     h('p', { class: 'muted' }, 'Defaults that save the clicks you repeat most. Change them any time.'),
     h('div', { class: 'grid' },
       h('label', { class: 'f' }, 'Status for new items', status),
       h('label', { class: 'f' }, 'Platform for new listings and sales', platform),
       h('label', { class: 'f' }, 'Currency', currency),
-      h('label', { class: 'f' }, 'Flag as stale after (days in stock)', stale))));
+      h('label', { class: 'f' }, 'Flag as stale after (days in stock)', stale),
+      h('label', { class: 'f wide' }, 'Address printed in QR codes', address),
+      h('p', { class: 'muted wide' }, 'Labels link to this address. Use the one your phone can reach (for example your home-network or public address), not localhost.'))));
 }
 
 /* ---------------------------------------------------------------- catalog: categories, fields and dropdown lists in one place */

@@ -13,6 +13,7 @@ MAX_ROWS = 5000
 # Headers are compared after lower-casing and dropping everything that is not a letter or digit.
 SYNONYMS = {
     "title": ["title", "name", "item", "itemname", "product", "description", "itemdescription"],
+    "asset_tag": ["assettag", "assetid", "asset", "tagid"],
     "category": ["category", "type", "itemtype", "kind"],
     "status": ["status", "state"],
     "condition": ["condition", "grade"],

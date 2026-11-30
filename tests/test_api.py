@@ -232,7 +232,7 @@ def test_existing_sale_keeps_archived_platform(client, make_item):
 
 def test_settings_defaults_save_and_validate(client):
     d = client.get("/api/meta").json()["settings"]
-    assert d == {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60}
+    assert d == {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60, "public_url": ""}
     r = client.patch("/api/settings", json={"default_status": "listed", "currency": "USD", "stale_days": 30})
     assert r.status_code == 200 and r.json()["currency"] == "USD"
     assert client.get("/api/meta").json()["settings"]["default_status"] == "listed"       # survives a reload
@@ -453,3 +453,71 @@ def test_restoring_an_old_backup_without_a_manifest_still_works(client):
         old = make_zip({n: z.read(n) for n in z.namelist() if n != "manifest.json"})
     r = restore(client, old)
     assert r.status_code == 200 and r.json()["backup_app_version"] == ""
+
+
+# ---------------------------------------------------------------- asset tags
+def test_new_items_get_unique_increasing_asset_tags(client, make_item):
+    a, b = make_item(title="Tag A"), make_item(title="Tag B")
+    assert a["asset_tag"].startswith("FL-") and len(a["asset_tag"]) == 9
+    assert int(b["asset_tag"][3:]) == int(a["asset_tag"][3:]) + 1
+
+
+def test_asset_tag_is_never_reused_after_delete(client, make_item):
+    last = make_item(title="Will be deleted")
+    client.delete(f"/api/items/{last['id']}")
+    after = make_item(title="Comes after")
+    assert after["asset_tag"] != last["asset_tag"]
+    assert int(after["asset_tag"][3:]) > int(last["asset_tag"][3:])
+
+
+def test_asset_tag_cannot_be_changed_by_editing(client, make_item):
+    it = make_item(title="Fixed tag")
+    client.patch(f"/api/items/{it['id']}", json={"title": "Renamed", "asset_tag": "HACK-1"})
+    assert client.get(f"/api/items/{it['id']}").json()["asset_tag"] == it["asset_tag"]
+
+
+def test_supplied_asset_tag_is_kept_and_must_be_unique(client, laptop):
+    ok = client.post("/api/items", json={"title": "Own tag", "category_id": laptop["id"], "asset_tag": "ATS-0042"})
+    assert ok.status_code == 200 and ok.json()["asset_tag"] == "ATS-0042"
+    clash = client.post("/api/items", json={"title": "Same tag", "category_id": laptop["id"], "asset_tag": "ats-0042"})
+    assert clash.status_code == 409                                        # case does not matter
+    assert client.post("/api/items", json={"title": "Spaces", "category_id": laptop["id"], "asset_tag": "a b"}).status_code == 422
+
+
+def test_csv_export_has_asset_tag_and_import_can_map_it(client, laptop):
+    it = client.post("/api/items", json={"title": "Export tag", "category_id": laptop["id"]}).json()
+    export = client.get("/api/export.csv").content.decode("utf-8-sig")
+    assert "Asset tag" in export.splitlines()[0] and it["asset_tag"] in export
+    p = client.post("/api/import/preview", files={"file": ("e.csv", b"Asset tag,Title\nIMP-1,Imported with tag\n", "text/csv")}).json()
+    assert p["suggested"] == ["asset_tag", "title"]
+    r = client.post("/api/import", files={"file": ("e.csv", b"Asset tag,Title\nIMP-1,Imported with tag\nIMP-1,Same tag again\n", "text/csv")},
+                    data={"mapping": json.dumps(p["suggested"]), "default_category_id": str(laptop["id"]), "dry_run": "0"}).json()
+    assert r["imported"] == 1 and r["error_count"] == 1 and "already used" in r["errors"][0]["message"]
+
+
+# ---------------------------------------------------------------- QR codes and tag lookup
+def test_qr_endpoint_returns_a_scalable_svg(client):
+    r = client.get("/api/qr.svg", params={"text": "http://flipr.local/#/tag/FL-000042"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+    assert b"<svg" in r.content and b"viewBox" in r.content and b"width=" not in r.content.split(b">")[0]   # scales to its container
+    assert client.get("/api/qr.svg", params={"text": ""}).status_code == 400
+    assert client.get("/api/qr.svg", params={"text": "x" * 501}).status_code == 400
+
+
+def test_qr_requires_password(client, monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert client.get("/api/qr.svg", params={"text": "x"}).status_code == 401
+
+
+def test_tag_lookup_finds_the_item_ignoring_case(client, make_item):
+    it = make_item(title="Scan me")
+    assert client.get(f"/api/tag/{it['asset_tag']}").json() == {"id": it["id"]}
+    assert client.get(f"/api/tag/{it['asset_tag'].lower()}").json() == {"id": it["id"]}
+    assert client.get("/api/tag/FL-999999").status_code == 404
+
+
+def test_public_url_setting_is_validated_and_trimmed(client):
+    assert client.patch("/api/settings", json={"public_url": "https://flipr.example.com/"}).json()["public_url"] == "https://flipr.example.com"
+    assert client.patch("/api/settings", json={"public_url": "ftp://nope"}).status_code == 422
+    assert client.patch("/api/settings", json={"public_url": "http://a b"}).status_code == 422
+    assert client.patch("/api/settings", json={"public_url": ""}).json()["public_url"] == ""      # empty = use the browser's address

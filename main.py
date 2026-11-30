@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from PIL import Image, ImageOps
 from pydantic import ValidationError
+import segno
 
 import csv_import as ci
 import db
@@ -119,7 +120,7 @@ def check_platform_open(conn, platform_id, keep_id=None):
 
 
 # ------------------------------------------------------------------ general settings (Settings > General)
-SETTING_DEFAULTS = {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60}
+SETTING_DEFAULTS = {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60, "public_url": ""}
 
 
 def get_settings(conn):
@@ -602,11 +603,27 @@ def sync_status(conn, item_id):
     conn.execute("UPDATE items SET status=?, updated_at=? WHERE id=?", (status, now(), item_id))
 
 
+def next_asset_tag(conn):
+    """The next free tag, FL-000001, FL-000002 ... Numbers are never reused, even after an item is deleted."""
+    saved = one(conn, "SELECT value FROM settings WHERE key='next_asset_no'")
+    top = conn.execute("SELECT MAX(CAST(SUBSTR(asset_tag, 4) AS INTEGER)) FROM items WHERE asset_tag LIKE 'FL-%'").fetchone()[0] or 0
+    number = max(int(json.loads(saved["value"])) if saved else 1, top + 1)      # also steps past tags that were typed or imported
+    conn.execute("INSERT INTO settings (key, value) VALUES ('next_asset_no', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (json.dumps(number + 1),))
+    return f"FL-{number:06d}"
+
+
 def insert_item(conn, body: sc.ItemCreate):
     """Validate and insert one new item; returns its id. Shared by the item form and the CSV import."""
     if body.status not in db.MANUAL_STATUSES:
         raise HTTPException(400, "New items can only be Acquired, Ready, Listed or Removed. Sold is set by recording a sale.")
     v = build_item(conn, body.model_dump())
+    if body.asset_tag:                                     # a tag that came with the data (CSV import): keep it if it is free
+        if one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)):
+            raise HTTPException(409, f"Asset tag {body.asset_tag} is already used by another item")
+        v["asset_tag"] = body.asset_tag
+    else:
+        v["asset_tag"] = next_asset_tag(conn)
     v["status"] = body.status
     touch_options(conn, v["specs"], v["condition_id"])
     v["specs"] = json.dumps(v["specs"])
@@ -768,6 +785,26 @@ def get_item(item_id: int):
         if not found:
             raise HTTPException(404, "Item not found")
         return found[0]
+
+
+@app.get("/api/tag/{tag}")
+def find_by_tag(tag: str):
+    """Which item has this asset tag? (QR codes link to #/tag/FL-000042, which the app resolves with this.)"""
+    with db.session() as conn:
+        found = one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (tag,))
+    if not found:
+        raise HTTPException(404, f"No item has asset tag {tag}")
+    return found
+
+
+@app.get("/api/qr.svg")
+def qr_svg(text: str):
+    """A QR code for `text` as SVG (sharp at any print size). Used by the label printer."""
+    if not text or len(text) > 500:
+        raise HTTPException(400, "Text for the QR code must be 1 to 500 characters")
+    buf = io.BytesIO()
+    segno.make(text, error="m", micro=False).save(buf, kind="svg", scale=1, border=3, xmldecl=False, svgns=True, nl=False, omitsize=True, light="#fff", dark="#000")
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/items/{item_id}/listing-text")
@@ -1024,12 +1061,12 @@ def export_csv():
         field_labels = [f["label"] for f in rows(conn, "SELECT label FROM fields ORDER BY id")]
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["ID", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Asking each",
+    w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Asking each",
                 "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Fees", "Shipping cost", "Profit"] + field_labels)
     for i in items:
         sold = i["sales"]
         spec_by_label = {x["label"]: x["value"] for x in i["spec_text"]}
-        w.writerow([i["id"], csv_safe(i["title"]), csv_safe(i["category"]), i["status"], csv_safe(i["condition"]), i["quantity"],
+        w.writerow([i["id"], csv_safe(i["asset_tag"]), csv_safe(i["title"]), csv_safe(i["category"]), i["status"], csv_safe(i["condition"]), i["quantity"],
                     i["units_sold"], i["remaining"], i["cost"] if i["cost"] is not None else "",
                     i["asking_price"] if i["asking_price"] is not None else "", i["min_offer"] if i["min_offer"] is not None else "",
                     csv_safe(i["serial"]), csv_safe(i["location"]), i["date_acquired"] or "",
@@ -1060,7 +1097,7 @@ def data_info():
 
 # ------------------------------------------------------------------ CSV import (Settings > Data)
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
-BASE_TARGETS = [("title", "Title"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
+BASE_TARGETS = [("title", "Title"), ("asset_tag", "Asset tag"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
                 ("quantity", "Quantity"), ("cost", "Cost each"), ("asking_price", "Asking price each"),
                 ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
                 ("date_acquired", "Date acquired"), ("notes", "Notes")]
@@ -1200,7 +1237,7 @@ def run_import(conn, data, mapping, default_category_id):
                 continue
 
             body = sc.ItemCreate(
-                title=title, category_id=category_id, status=status, condition_id=condition_id,
+                title=title, asset_tag=cell("asset_tag"), category_id=category_id, status=status, condition_id=condition_id,
                 cost=ci.parse_number(cell("cost"), "Cost"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
                 min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=ci.parse_int(cell("quantity"), "Quantity") or 1,
                 serial=serial, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),

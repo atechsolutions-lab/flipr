@@ -7,6 +7,8 @@ calculation. Responsive: works on desktop and phone.
 ## Features
 - One shared library of fields (like spreadsheet columns) that any category can show: create a field once, tick the categories that use it
 - Dynamic dropdowns: type to search, or **+ Add** a new option on the spot
+- Every item gets a unique asset tag (FL-000042): type it in the search box to jump straight to the item
+- Print QR code labels (sheet of 30, plain paper, label printer or 4 x 6): scanning a label with a phone opens the item
 - Manage lists: rename, archive, merge duplicates, reorder (Settings)
 - Settings → Data: download / restore a full backup (database + photos), export CSV, and import items from a CSV (map the columns, check, then import)
 - Photos per item (camera/gallery on phone incl. iPhone HEIC, drag & drop on desktop), cover photo, lightbox
@@ -110,7 +112,7 @@ Interactive API docs are available at `/docs`.
 ```
 main.py          FastAPI app: JSON API + serves the UI
 schemas.py       request validation (pydantic)
-db.py            SQLite schema, migrations (v1→v5), connection helper, first-run seed data
+db.py            SQLite schema, migrations (v1→v6), connection helper, first-run seed data
 money.py         dollars <-> cents helpers
 csv_import.py      CSV parsing helpers for the importer
 VERSION           app version (MAJOR.MINOR.PATCH), see CHANGELOG.md

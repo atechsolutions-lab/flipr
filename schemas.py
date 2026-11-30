@@ -27,6 +27,7 @@ class Base(BaseModel):
 # ---------------------------------------------------------------- items
 class ItemCreate(Base):
     title: str = Field(min_length=1, max_length=200)
+    asset_tag: Annotated[Optional[Annotated[str, Field(max_length=40, pattern=r"^\S+$")]], BeforeValidator(_blank)] = None   # blank = generate one
     category_id: int
     status: str = "acquired"
     condition_id: Optional[int] = None
@@ -173,3 +174,12 @@ class SettingsUpdate(Base):
     default_platform_id: Optional[int] = None          # send null to clear
     currency: Optional[Literal["CAD", "USD", "EUR", "GBP", "AUD"]] = None
     stale_days: Optional[Annotated[int, Field(ge=1, le=3650)]] = None
+    public_url: Optional[Annotated[str, Field(max_length=200)]] = None             # address printed in QR codes; "" = use the browser's
+
+    @field_validator("public_url")
+    @classmethod
+    def _public_url(cls, v):
+        v = (v or "").strip().rstrip("/")
+        if v and (not v.lower().startswith(("http://", "https://")) or any(c.isspace() for c in v)):
+            raise ValueError("Address must start with http:// or https:// and have no spaces")
+        return v
