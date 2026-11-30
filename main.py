@@ -104,6 +104,20 @@ def check_platform_open(conn, platform_id, keep_id=None):
         raise HTTPException(409, f"{p['name']} is archived. Restore it in Settings first.")
 
 
+# ------------------------------------------------------------------ general settings (Settings > General)
+SETTING_DEFAULTS = {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60}
+
+
+def get_settings(conn):
+    """Built-in defaults overlaid with whatever was saved. Values are stored as JSON text."""
+    saved = {r["key"]: json.loads(r["value"]) for r in rows(conn, "SELECT key, value FROM settings")}
+    s = {k: saved.get(k, default) for k, default in SETTING_DEFAULTS.items()}
+    # a default platform that was archived or deleted since is simply no default any more
+    if s["default_platform_id"] is not None and not one(conn, "SELECT id FROM platforms WHERE id=? AND archived=0", (s["default_platform_id"],)):
+        s["default_platform_id"] = None
+    return s
+
+
 # ------------------------------------------------------------------ meta (everything the UI needs to boot)
 def get_lists(conn):
     lists = rows(conn, "SELECT * FROM lists ORDER BY name")
@@ -144,6 +158,7 @@ def meta():
             "categories": get_categories(conn),
             "fields": get_fields(conn),
             "lists": get_lists(conn),
+            "settings": get_settings(conn),
             "platforms": [platform_out(p) for p in rows(conn, """SELECT p.*,
                 (SELECT COUNT(*) FROM listings WHERE platform_id = p.id) + (SELECT COUNT(*) FROM sales WHERE platform_id = p.id) AS uses
                 FROM platforms p ORDER BY p.id""")],
@@ -441,6 +456,20 @@ def stop_using_field(cat_id: int, field_id: int):
         clear_values(conn, [cat_id], f["key"])
         conn.execute("DELETE FROM category_fields WHERE category_id=? AND field_id=?", (cat_id, field_id))
         return {"ok": True}
+
+
+@app.patch("/api/settings")
+def update_settings(body: sc.SettingsUpdate):
+    with db.session() as conn:
+        for key in body.model_fields_set:
+            value = getattr(body, key)
+            if value is None and key != "default_platform_id":
+                raise HTTPException(422, f"{key} cannot be empty")
+            if key == "default_platform_id" and value is not None:
+                check_platform_open(conn, value)
+            conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                         (key, json.dumps(value)))
+        return get_settings(conn)
 
 
 @app.post("/api/platforms")
@@ -926,6 +955,7 @@ def delete_sale(sale_id: int):
 def dashboard():
     with db.session() as conn:
         items = load_items(conn, internal=True)
+        stale_days = get_settings(conn)["stale_days"]
     month_start = date.today().replace(day=1).isoformat()
     stock = [i for i in items if i["status"] in OPEN_STATUSES and i["remaining"] > 0]
     all_sales = [(i, m) for i in items for m in i["_c"]["sales"]]                  # (item, sale-in-cents)
@@ -956,6 +986,7 @@ def dashboard():
         "all_time": totals(all_sales),
         "by_platform": {name: totals(group) for name, group in by_platform.items()},
         "missing_cost": sum(1 for i, _ in all_sales if i["_c"]["cost"] is None),
+        "stale_count": sum(1 for i in stock if (i["days_in_stock"] or 0) >= stale_days),
         "oldest": [slim(i) for i in sorted(stock, key=lambda i: -(i["days_in_stock"] or 0))[:5]],
         "recent_sales": [dict(slim(i), sale=public_sale(i, m)) for i, m in recent],
     }

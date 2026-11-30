@@ -1,22 +1,53 @@
 /* Settings: dropdown lists, categories + their fields, platform fees, data export. */
 'use strict';
 
-let settingsTab = 'categories';
+let settingsTab = 'general';
 const pick = { list: null, category: null };     // what is selected in each tab
 
 async function viewSettings(main) {
   await loadMeta();                              // always show fresh data here
   const body = h('div', {});
-  const tabs = [['categories', 'Categories & fields'], ['lists', 'Dropdown lists'], ['fields', 'All fields'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
+  const tabs = [['general', 'General'], ['categories', 'Categories & fields'], ['lists', 'Dropdown lists'], ['fields', 'All fields'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
   const bar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label]) => h('button', {
     role: 'tab', 'aria-selected': k === settingsTab ? 'true' : 'false',
     class: k === settingsTab ? 'active' : '', onclick: () => { settingsTab = k; route(); } }, label)));
   main.append(pageHeader('Settings'), bar, body);
-  if (settingsTab === 'lists') await listsTab(body);
+  if (settingsTab === 'general') generalTab(body);
+  else if (settingsTab === 'lists') await listsTab(body);
   else if (settingsTab === 'fields') fieldsTab(body);
   else if (settingsTab === 'categories') categoriesTab(body);
   else if (settingsTab === 'platforms') platformsTab(body);
   else await dataTab(body);
+}
+
+/* ---------------------------------------------------------------- general */
+function generalTab(body) {
+  const cur = S.meta.settings;
+  const flag = h('span', { class: 'saved-flag', 'aria-live': 'polite' });
+  // Each control saves as soon as it changes; on a rejected value the old one is put back.
+  const save = async (patch, undo) => {
+    const r = await guard(() => api('PATCH', '/api/settings', patch));
+    if (!r) { undo(); return; }
+    await loadMeta();
+    flag.textContent = 'Saved';
+    setTimeout(() => { flag.textContent = ''; }, 2000);
+  };
+  const status = h('select', { onchange: (e) => save({ default_status: e.target.value }, () => { e.target.value = S.meta.settings.default_status; }) },
+    ['acquired', 'ready', 'listed'].map((s) => h('option', { value: s, selected: s === cur.default_status }, cap(s))));
+  const platform = h('select', { onchange: (e) => save({ default_platform_id: e.target.value ? Number(e.target.value) : null }, () => { e.target.value = S.meta.settings.default_platform_id || ''; }) },
+    h('option', { value: '' }, 'None (first in the list)'),
+    S.meta.platforms.filter((p) => !p.archived).map((p) => h('option', { value: p.id, selected: p.id === cur.default_platform_id }, p.name)));
+  const currency = h('select', { onchange: (e) => save({ currency: e.target.value }, () => { e.target.value = S.meta.settings.currency; }) },
+    Object.keys(CURRENCY_LOCALES).map((c) => h('option', { value: c, selected: c === cur.currency }, c)));
+  const stale = h('input', { type: 'number', min: '1', max: '3650', step: '1', value: cur.stale_days,
+    onchange: (e) => save({ stale_days: e.target.value }, () => { e.target.value = S.meta.settings.stale_days; }) });
+  body.append(h('div', { class: 'card' }, h('h2', {}, 'General', flag),
+    h('p', { class: 'muted' }, 'Defaults that save the clicks you repeat most. Change them any time.'),
+    h('div', { class: 'grid' },
+      h('label', { class: 'f' }, 'Status for new items', status),
+      h('label', { class: 'f' }, 'Platform for new listings and sales', platform),
+      h('label', { class: 'f' }, 'Currency', currency),
+      h('label', { class: 'f' }, 'Flag as stale after (days in stock)', stale))));
 }
 
 /* ---------------------------------------------------------------- dropdown lists */

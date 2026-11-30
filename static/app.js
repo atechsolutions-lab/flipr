@@ -4,9 +4,16 @@
 
 const S = { meta: null, dirty: false, hash: null, restoring: false };   // app-wide state
 const $main = () => document.getElementById('main');
-const CURRENCY = 'CAD';
-const money = (n) => (n === null || n === undefined || n === '') ? '—'
-  : new Intl.NumberFormat('en-CA', { style: 'currency', currency: CURRENCY }).format(n);
+const CURRENCY_LOCALES = { CAD: 'en-CA', USD: 'en-US', EUR: 'en-IE', GBP: 'en-GB', AUD: 'en-AU' };   // sets the symbol style/position
+let moneyFmt = { code: null, fmt: null };                                   // formatter is rebuilt only when the currency setting changes
+const money = (n) => {
+  if (n === null || n === undefined || n === '') return '—';
+  const code = (S.meta && S.meta.settings && S.meta.settings.currency) || 'CAD';
+  if (moneyFmt.code !== code) moneyFmt = { code, fmt: new Intl.NumberFormat(CURRENCY_LOCALES[code] || 'en-CA', { style: 'currency', currency: code }) };
+  return moneyFmt.fmt.format(n);
+};
+/* In stock for at least the "stale after" setting? (only items still in stock count) */
+const isStale = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0 && i.days_in_stock != null && i.days_in_stock >= S.meta.settings.stale_days;
 const fmtDate = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 const today = () => new Date().toISOString().slice(0, 10);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -393,7 +400,7 @@ async function viewInventory(main) {
       h('td', { class: 'qty right' }, i.units_sold > 0 && i.remaining > 0 ? `${i.remaining} / ${i.quantity}` : i.quantity),
       h('td', { class: 'cost right' }, money(i.cost)),
       h('td', { class: 'ask right' }, priceCell(i)),
-      h('td', { class: 'days right muted' }, i.days_in_stock ?? ''))));
+      h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? ''))));
     results.append(h('table', {}, head, body));
   }
 
@@ -422,7 +429,7 @@ async function viewItem(main, id) {
     serial: item.serial || '', location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
-    title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: 'acquired',
+    title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
     condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
     date_acquired: today(), notes: '', specs: {},
   };
@@ -589,6 +596,7 @@ function listingsCard(item) {
         if (!(await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?'))) return;
         await guard(() => api('DELETE', `/api/listings/${l.id}`)); refresh(); } }, icon('trash')))));
     const plat = h('select', { 'aria-label': 'Platform' }, platforms.map((p) => h('option', { value: p.id }, p.name)));
+    if (S.meta.settings.default_platform_id && platforms.some((p) => p.id === S.meta.settings.default_platform_id)) plat.value = S.meta.settings.default_platform_id;
     const price = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'Price', 'aria-label': 'Listing price', value: item.asking_price ?? '' });
     const url = h('input', { type: 'url', placeholder: 'Listing link (optional)', 'aria-label': 'Listing link' });
     box.append(h('div', { class: 'grid mt' }, plat, price, h('div', { class: 'wide' }, url),
@@ -628,7 +636,7 @@ function openSaleModal(item, sale) {
   const platforms = S.meta.platforms.filter((p) => !p.archived || (sale && p.id === sale.platform_id));   // an old sale keeps its platform
   const maxQty = item.remaining + (sale ? sale.quantity : 0);
   const startPlat = sale ? platforms.find((p) => p.id === sale.platform_id)
-    : (platforms.find((p) => item.listings.some((l) => l.platform === p.name && l.active)) || platforms[0]);
+    : (platforms.find((p) => item.listings.some((l) => l.platform === p.name && l.active)) || platforms.find((p) => p.id === S.meta.settings.default_platform_id) || platforms[0]);
   const qty0 = sale ? sale.quantity : Math.max(maxQty, 1);               // new sale defaults to "everything that is left"
   const v = {
     platform_id: startPlat ? startPlat.id : '', quantity: qty0,
@@ -706,6 +714,7 @@ async function viewDashboard(main) {
   const potential = d.stock.asking - d.stock.cost;
 
   main.append(pageHeader('Dashboard', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item')),
+    d.stale_count ? notice(`${d.stale_count} item${d.stale_count > 1 ? 's have' : ' has'} been in stock for ${S.meta.settings.stale_days}+ days.`) : null,
     d.missing_cost ? notice(`${d.missing_cost} sale${d.missing_cost > 1 ? 's have' : ' has'} no cost entered, so profit is overstated.`) : null,
     h('h2', { class: 'section-title' }, 'In stock'),
     h('div', { class: 'kpis' },
@@ -722,7 +731,7 @@ async function viewDashboard(main) {
     h('div', { class: 'cols' },
       h('div', {},
         h('div', { class: 'card' }, h('h2', {}, 'Sitting the longest'),
-          d.oldest.length ? d.oldest.map((i) => mini(i, h('span', { class: 'muted' }, `${i.remaining} left · ${i.days_in_stock ?? '?'} days · ${money(i.asking_price)}`))) : emptyState('Nothing in stock.')),
+          d.oldest.length ? d.oldest.map((i) => mini(i, h('span', { class: isStale(i) ? 'stale' : 'muted' }, `${i.remaining} left · ${i.days_in_stock ?? '?'} days · ${money(i.asking_price)}`))) : emptyState('Nothing in stock.')),
         h('div', { class: 'card' }, h('h2', {}, 'Recent sales'),
           d.recent_sales.length ? d.recent_sales.map((i) => mini(i, h('span', { class: i.sale.profit >= 0 ? 'good' : 'bad' }, `${i.sale.quantity} × · ${money(i.sale.profit)} profit`))) : emptyState('No sales yet.'))),
       h('div', { class: 'card' }, h('h2', {}, 'All-time'),

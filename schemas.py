@@ -165,3 +165,11 @@ class PlatformUpdate(Base):
     fee_pct: Optional[Annotated[float, Field(ge=0, le=100)]] = None
     fee_fixed: Money = None
     archived: Optional[bool] = None
+
+
+# ---------------------------------------------------------------- settings: general preferences
+class SettingsUpdate(Base):
+    default_status: Optional[Literal["acquired", "ready", "listed"]] = None
+    default_platform_id: Optional[int] = None          # send null to clear
+    currency: Optional[Literal["CAD", "USD", "EUR", "GBP", "AUD"]] = None
+    stale_days: Optional[Annotated[int, Field(ge=1, le=3650)]] = None

@@ -104,7 +104,30 @@ def test_v3_database_gets_archivable_platforms(tmp_path, monkeypatch):
 
     assert (tmp_path / "inventory.db.v3.bak").exists()
     conn = db.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     rows = conn.execute("SELECT archived FROM platforms").fetchall()
     assert rows and all(r["archived"] == 0 for r in rows)
+    conn.close()
+
+
+def test_v4_database_gets_settings_table(tmp_path, monkeypatch):
+    """A v4 database upgrades to v5: the settings table appears and nothing else changes."""
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "inventory.db"))
+    monkeypatch.setattr(db, "PHOTO_DIR", str(tmp_path / "photos"))
+    db.init_db()
+    raw = sqlite3.connect(db.DB_PATH)
+    raw.execute("DROP TABLE settings")
+    raw.execute("PRAGMA user_version = 4")
+    raw.commit()
+    platforms_before = raw.execute("SELECT COUNT(*) FROM platforms").fetchone()[0]
+    raw.close()
+
+    db.init_db()
+
+    assert (tmp_path / "inventory.db.v4.bak").exists()
+    conn = db.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM platforms").fetchone()[0] == platforms_before
     conn.close()

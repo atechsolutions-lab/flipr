@@ -1,7 +1,7 @@
 """Database layer: SQLite schema, migration, connection helper and first-run seed data.
 
 Kept deliberately simple and linear: plain sqlite3, no ORM.
-Schema version is stored in PRAGMA user_version:  4 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms).
+Schema version is stored in PRAGMA user_version:  5 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms, v5 settings table).
 """
 import json
 import os
@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -44,6 +44,12 @@ CREATE TABLE IF NOT EXISTS categories (
     id   INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     sort INTEGER NOT NULL DEFAULT 0
+);
+
+-- App-wide preferences (Settings > General). One row per key, value is JSON. Missing key = built-in default (see main.py).
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS photos (
@@ -259,6 +265,8 @@ def init_db():
                 migrate_v2_to_v3(raw)
             if version < 4:
                 migrate_v3_to_v4(raw)
+            if version < 5:
+                migrate_v4_to_v5(raw)
     finally:
         raw.close()
 
@@ -380,7 +388,14 @@ def migrate_v3_to_v4(conn):
     cols = [r[1] for r in conn.execute("PRAGMA table_info(platforms)")]
     if "archived" not in cols:                          # a v1 -> v4 upgrade already built the table with it
         conn.execute("ALTER TABLE platforms ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.execute("PRAGMA user_version = 4")
+    conn.commit()
+
+
+def migrate_v4_to_v5(conn):
+    """v5 adds the settings table (defaults for new items/sales, currency, stale threshold). No existing data changes."""
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("PRAGMA user_version = 5")
     conn.commit()
 
 

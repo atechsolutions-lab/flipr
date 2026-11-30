@@ -1,5 +1,6 @@
 import io
 import os
+from datetime import date, timedelta
 
 from PIL import Image
 
@@ -220,6 +221,41 @@ def test_existing_sale_keeps_archived_platform(client, make_item):
     sale_id = r["sales"][0]["id"]
     client.patch(f"/api/platforms/{made['id']}", json={"archived": True})
     assert client.put(f"/api/sales/{sale_id}", json={**sale, "sold_price": 25}).status_code == 200    # editing is still fine
+
+
+def test_settings_defaults_save_and_validate(client):
+    d = client.get("/api/meta").json()["settings"]
+    assert d == {"default_status": "acquired", "default_platform_id": None, "currency": "CAD", "stale_days": 60}
+    r = client.patch("/api/settings", json={"default_status": "listed", "currency": "USD", "stale_days": 30})
+    assert r.status_code == 200 and r.json()["currency"] == "USD"
+    assert client.get("/api/meta").json()["settings"]["default_status"] == "listed"       # survives a reload
+    assert client.patch("/api/settings", json={"default_status": "sold"}).status_code == 422   # sold/shipped are derived
+    assert client.patch("/api/settings", json={"currency": "XXX"}).status_code == 422
+    assert client.patch("/api/settings", json={"stale_days": 0}).status_code == 422
+    assert client.patch("/api/settings", json={"stale_days": None}).status_code == 422
+    assert client.patch("/api/settings", json={"default_platform_id": 999999}).status_code == 404
+    client.patch("/api/settings", json={"default_status": "acquired", "currency": "CAD", "stale_days": 60})   # put back for other tests
+
+
+def test_default_platform_clears_when_archived(client):
+    made = client.post("/api/platforms", json={"name": "Default Me", "fee_pct": 2}).json()
+    assert client.patch("/api/settings", json={"default_platform_id": made["id"]}).json()["default_platform_id"] == made["id"]
+    client.patch(f"/api/platforms/{made['id']}", json={"archived": True})
+    assert client.get("/api/meta").json()["settings"]["default_platform_id"] is None
+    assert client.patch("/api/settings", json={"default_platform_id": made["id"]}).status_code == 409   # archived: cannot be the default
+    assert client.patch("/api/settings", json={"default_platform_id": None}).status_code == 200
+
+
+def test_dashboard_counts_stale_items(client, make_item):
+    old = (date.today() - timedelta(days=90)).isoformat()
+    make_item(title="Stale one", date_acquired=old)
+    make_item(title="Fresh one", date_acquired=date.today().isoformat())
+    client.patch("/api/settings", json={"stale_days": 60})
+    before = client.get("/api/dashboard").json()["stale_count"]
+    assert before >= 1
+    client.patch("/api/settings", json={"stale_days": 3650})
+    assert client.get("/api/dashboard").json()["stale_count"] < before
+    client.patch("/api/settings", json={"stale_days": 60})
 
 
 def test_data_info_counts_and_sizes(client, make_item):
