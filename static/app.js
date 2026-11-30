@@ -713,10 +713,14 @@ async function viewDashboard(main) {
     i.cover ? h('img', { class: 'thumb sm', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb sm ph' }, icon('camera')),
     h('div', { class: 'grow' }, h('div', { class: 'title' }, i.title), h('div', { class: 'sub' }, i.category)), right);
   const potential = d.stock.asking - d.stock.cost;
-
-  main.append(pageHeader('Dashboard', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item')),
+  // append() would print the word "null" for a missing notice, so only build the ones that apply
+  const notices = [
     d.stale_count ? notice(`${d.stale_count} item${d.stale_count > 1 ? 's have' : ' has'} been in stock for ${S.meta.settings.stale_days}+ days.`) : null,
     d.missing_cost ? notice(`${d.missing_cost} sale${d.missing_cost > 1 ? 's have' : ' has'} no cost entered, so profit is overstated.`) : null,
+  ].filter(Boolean);
+
+  main.append(pageHeader('Dashboard', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item')),
+    ...notices,
     h('h2', { class: 'section-title' }, 'In stock'),
     h('div', { class: 'kpis' },
       kpi('Items in stock', d.stock.count, `${d.stock.units} units`),
