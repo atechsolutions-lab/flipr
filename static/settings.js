@@ -16,7 +16,7 @@ async function viewSettings(main) {
   else if (settingsTab === 'fields') fieldsTab(body);
   else if (settingsTab === 'categories') categoriesTab(body);
   else if (settingsTab === 'platforms') platformsTab(body);
-  else dataTab(body);
+  else await dataTab(body);
 }
 
 /* ---------------------------------------------------------------- dropdown lists */
@@ -252,8 +252,24 @@ function platformsTab(body) {
 }
 
 /* ---------------------------------------------------------------- data */
-function dataTab(body) {
+/* 1234567 -> "1.2 MB" */
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB'];
+  let v = n / 1024, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return v.toFixed(v < 10 ? 1 : 0) + ' ' + units[u];
+}
+
+async function dataTab(body) {
+  const d = await api('GET', '/api/data-info');
+  const stat = (label, value, sub) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
   body.append(h('div', { class: 'card' }, h('h2', {}, 'Data'),
+    h('div', { class: 'kpis' },
+      stat('Items', d.items, `${d.sales} sales`),
+      stat('Photos', d.photos, fmtBytes(d.photo_bytes)),
+      stat('Database size', fmtBytes(d.db_bytes)),
+      stat('Schema version', d.schema_version)),
     h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
     h('p', {}, h('a', { class: 'btn', href: '/api/backup.zip' }, icon('download'), 'Download backup (database + photos)')),
     h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')));

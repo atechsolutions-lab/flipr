@@ -982,6 +982,20 @@ def export_csv():
                     headers={"Content-Disposition": 'attachment; filename="flipr-export.csv"'})
 
 
+@app.get("/api/data-info")
+def data_info():
+    """Counts and sizes for Settings > Data (handy when checking a backup or an upgrade)."""
+    def size(path):
+        return os.path.getsize(path) if os.path.isfile(path) else 0
+    # the -wal file holds recent writes not yet merged into the main file, so count it too
+    db_bytes = size(db.DB_PATH) + size(db.DB_PATH + "-wal")
+    photo_bytes = sum(size(os.path.join(db.PHOTO_DIR, n)) for n in os.listdir(db.PHOTO_DIR))
+    with db.session() as conn:
+        counts = {t: one(conn, f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("items", "sales", "photos")}
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    return {"schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
+
+
 @app.get("/api/backup.zip")
 def backup_zip():
     """Download a full backup: a consistent copy of the database plus every photo, in one zip."""

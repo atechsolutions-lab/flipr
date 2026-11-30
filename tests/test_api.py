@@ -189,6 +189,15 @@ def test_backup_zip_has_database_and_photos(client, make_item):
         conn.close()
 
 
+def test_data_info_counts_and_sizes(client, make_item):
+    it = make_item(title="Count me")
+    client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))])
+    d = client.get("/api/data-info").json()
+    assert d["schema_version"] == db.SCHEMA_VERSION
+    assert d["items"] >= 1 and d["photos"] >= 1
+    assert d["db_bytes"] > 0 and d["photo_bytes"] > 0
+
+
 def test_backup_requires_password(client, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", "s3cret")
     assert client.get("/api/backup.zip").status_code == 401
