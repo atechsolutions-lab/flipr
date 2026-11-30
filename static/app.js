@@ -260,8 +260,9 @@ let routeSeq = 0;
 
 async function route() {
   const seq = ++routeSeq;
-  const hash = location.hash || '#/inventory';
-  const [, page, arg] = hash.split('/');
+  const hash = location.hash || '#/dashboard';
+  const [, rawPage, arg] = hash.split('/');
+  const page = ['dashboard', 'inventory', 'settings', 'item'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
   $main().classList.add('busy');                   // dims the old page only if the new one is slow
   document.querySelectorAll('#nav a').forEach((a) => {
     const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : page === 'item' ? 'inventory' : page);
@@ -274,7 +275,7 @@ async function route() {
     if (page === 'dashboard') await viewDashboard(view);
     else if (page === 'settings') await viewSettings(view);
     else if (page === 'item') await viewItem(view, arg === 'new' ? null : Number(arg));
-    else await viewInventory(view);
+    else await viewInventory(view);                // page is always one of the four known routes here
   } catch (e) { view.append(h('div', { class: 'card bad' }, 'Error: ' + e.message)); }
   if (seq !== routeSeq) return;
   const title = view.querySelector('h1');
