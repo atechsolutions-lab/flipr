@@ -100,7 +100,7 @@ Some browser features (one-click copy, installing to the phone home screen) need
 
 1. Open the app. Sample categories, fields and dropdown lists are created automatically.
 2. **Settings → Platforms & fees:** the defaults (eBay.ca 13% + $0.30, Facebook 0%) are placeholders. Enter your real rates.
-3. **Settings → Fields / Categories:** adjust the fields for what you sell.
+3. **Settings → Catalog (Fields / Categories):** adjust the fields for what you sell.
 4. Add your first item with **+ Add item**.
 
 On a phone, open the same address and use the browser's "Add to Home Screen" (needs HTTPS).

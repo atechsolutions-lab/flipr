@@ -64,8 +64,8 @@ Data goes to `./data` (override with the `DATA_DIR` environment variable).
 
 ## First-time setup in the app
 1. **Settings → Platforms & fees:** the defaults (eBay.ca 13% + $0.30, Facebook 0%) are placeholders — set your real rates.
-2. **Settings → Fields:** add fields once and tick which categories use them. **Settings → Categories:** order them, mark "in title", or start a new category by copying another.
-3. **Settings → Dropdown lists:** pre-load brands, CPUs, etc., or just add them as you enter items.
+2. **Settings → Catalog → Fields:** add fields once and tick which categories use them. **Catalog → Categories:** order them, mark "in title", or start a new category by copying another.
+3. **Settings → Catalog → Dropdown lists:** pre-load brands, CPUs, etc., or just add them as you enter items.
 4. Add your first item with **＋ Add item**.
 
 ## How stock and money work

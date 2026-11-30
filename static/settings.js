@@ -1,21 +1,20 @@
-/* Settings: dropdown lists, categories + their fields, platform fees, data export. */
+/* Settings: general defaults, catalog (categories, fields, dropdown lists), platform fees, data. */
 'use strict';
 
 let settingsTab = 'general';
+let catalogSection = 'categories';                // sub-section of the Catalog tab: categories | fields | lists
 const pick = { list: null, category: null };     // what is selected in each tab
 
 async function viewSettings(main) {
   await loadMeta();                              // always show fresh data here
   const body = h('div', {});
-  const tabs = [['general', 'General'], ['categories', 'Categories & fields'], ['lists', 'Dropdown lists'], ['fields', 'All fields'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
+  const tabs = [['general', 'General'], ['catalog', 'Catalog'], ['platforms', 'Platforms & fees'], ['data', 'Data']];
   const bar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label]) => h('button', {
     role: 'tab', 'aria-selected': k === settingsTab ? 'true' : 'false',
     class: k === settingsTab ? 'active' : '', onclick: () => { settingsTab = k; route(); } }, label)));
   main.append(pageHeader('Settings'), bar, body);
   if (settingsTab === 'general') generalTab(body);
-  else if (settingsTab === 'lists') await listsTab(body);
-  else if (settingsTab === 'fields') fieldsTab(body);
-  else if (settingsTab === 'categories') categoriesTab(body);
+  else if (settingsTab === 'catalog') await catalogTab(body);
   else if (settingsTab === 'platforms') platformsTab(body);
   else await dataTab(body);
 }
@@ -48,6 +47,24 @@ function generalTab(body) {
       h('label', { class: 'f' }, 'Platform for new listings and sales', platform),
       h('label', { class: 'f' }, 'Currency', currency),
       h('label', { class: 'f' }, 'Flag as stale after (days in stock)', stale))));
+}
+
+/* ---------------------------------------------------------------- catalog: categories, fields and dropdown lists in one place */
+async function catalogTab(body) {
+  const sections = [
+    ['categories', 'Categories', 'What you sell. Pick which fields each category shows and in what order.'],
+    ['fields', 'Fields', 'The shared library of fields (like spreadsheet columns). Define one once, tick the categories that use it.'],
+    ['lists', 'Dropdown lists', 'The choices behind dropdown fields (brands, CPUs, RAM sizes ...).'],
+  ];
+  const [, , help] = sections.find(([k]) => k === catalogSection) || sections[0];
+  body.append(
+    h('div', { class: 'chips mb', role: 'group', 'aria-label': 'Catalog section' }, sections.map(([k, label]) => h('button', {
+      class: 'chip' + (k === catalogSection ? ' active' : ''), 'aria-pressed': k === catalogSection ? 'true' : 'false',
+      onclick: () => { catalogSection = k; route(); } }, label))),
+    h('p', { class: 'muted' }, help));
+  if (catalogSection === 'fields') fieldsTab(body);
+  else if (catalogSection === 'lists') await listsTab(body);
+  else categoriesTab(body);
 }
 
 /* ---------------------------------------------------------------- dropdown lists */
@@ -244,7 +261,7 @@ function categoriesTab(body) {
             h('input', { type: 'text', value: f.label, 'aria-label': 'Field name', title: 'Renaming changes it in every category that uses this field',
               onchange: async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { label: e.target.value })); if (!r) e.target.value = f.label; else { toast('Renamed'); await loadMeta(); } } }),
             h('span', { class: 'badge' }, TYPE_NAMES[f.type] || f.type),
-            lst ? h('button', { class: 'small', title: 'Edit the choices in this dropdown', onclick: () => { settingsTab = 'lists'; pick.list = lst.id; route(); } },
+            lst ? h('button', { class: 'small', title: 'Edit the choices in this dropdown', onclick: () => { catalogSection = 'lists'; pick.list = lst.id; route(); } },
               `${lst.options.filter((o) => !o.archived).length} options - edit`) : null),
           h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!f.in_title,
             onchange: (e) => guard(async () => { await api('PUT', `/api/categories/${cur.id}/fields/${f.id}`, { in_title: e.target.checked }); }) }), 'In title'),
