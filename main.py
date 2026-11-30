@@ -45,7 +45,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "25")) * 1024 * 1024
 OPEN_STATUSES = ("acquired", "ready", "listed")      # "in stock"
 
-app = FastAPI(title="Flipr")
+def read_version():
+    """The app version lives in the VERSION file (one line, MAJOR.MINOR.PATCH); bump it there for each release."""
+    try:
+        with open(os.path.join(BASE_DIR, "VERSION")) as fh:
+            return fh.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+APP_VERSION = read_version()
+
+app = FastAPI(title="Flipr", version=APP_VERSION)
 db.init_db()
 
 
@@ -1044,7 +1055,7 @@ def data_info():
     with db.session() as conn:
         counts = {t: one(conn, f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("items", "sales", "photos")}
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    return {"schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
+    return {"app_version": APP_VERSION, "schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
 
 
 # ------------------------------------------------------------------ CSV import (Settings > Data)
@@ -1246,6 +1257,9 @@ def build_backup(folder):
     zip_path = os.path.join(folder, "backup.zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(snap, "inventory.db")
+        # a small label so a backup says which Flipr made it (restore shows it; nothing depends on it)
+        z.writestr("manifest.json", json.dumps({"app_version": APP_VERSION, "schema_version": db.SCHEMA_VERSION,
+                                                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
         for name in sorted(os.listdir(db.PHOTO_DIR)):
             full = os.path.join(db.PHOTO_DIR, name)
             if os.path.isfile(full):
@@ -1285,7 +1299,7 @@ def read_backup(upload_path, work):
         names = [i.filename for i in infos]
         if "inventory.db" not in names:
             raise HTTPException(400, "This zip has no inventory.db, so it is not a Flipr backup.")
-        photos = [i for i in infos if i.filename != "inventory.db"]
+        photos = [i for i in infos if i.filename not in ("inventory.db", "manifest.json")]
         for i in photos:                                        # only photos/<plain name>; blocks ../ tricks and surprises
             folder, _, name = i.filename.partition("/")
             if folder != "photos" or not PHOTO_NAME.match(name):
@@ -1295,7 +1309,14 @@ def read_backup(upload_path, work):
         db_file = os.path.join(work, "inventory.db")
         photo_dir = os.path.join(work, "photos")
         os.makedirs(photo_dir)
+        manifest = {}
         for i in infos:
+            if i.filename == "manifest.json":                   # optional (older backups have none); unreadable = ignored
+                try:
+                    manifest = json.loads(z.read(i)[:65536])
+                except ValueError:
+                    pass
+                continue
             target = db_file if i.filename == "inventory.db" else os.path.join(photo_dir, i.filename.split("/", 1)[1])
             with z.open(i) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
@@ -1315,7 +1336,8 @@ def read_backup(upload_path, work):
         raise HTTPException(400, "The database inside this backup is damaged or incomplete.")
     if version > db.SCHEMA_VERSION:
         raise HTTPException(400, f"This backup is from a newer Flipr (schema v{version}). Update Flipr first, then restore.")
-    return db_file, photo_dir, {"items": counts["items"], "sales": counts["sales"], "photos": sum(1 for i in photos if not i.filename.rsplit(".", 1)[0].endswith("_t")), "schema_version": version}
+    return db_file, photo_dir, {"items": counts["items"], "sales": counts["sales"], "photos": sum(1 for i in photos if not i.filename.rsplit(".", 1)[0].endswith("_t")), "schema_version": version,
+                         "backup_app_version": str(manifest.get("app_version", "")) if isinstance(manifest, dict) else ""}
 
 
 @app.post("/api/restore")

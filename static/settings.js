@@ -350,7 +350,7 @@ async function dataTab(body) {
       stat('Items', d.items, `${d.sales} sales`),
       stat('Photos', d.photos, fmtBytes(d.photo_bytes)),
       stat('Database size', fmtBytes(d.db_bytes)),
-      stat('Schema version', d.schema_version)),
+      stat('Flipr version', d.app_version, `database schema v${d.schema_version}`)),
     h('p', {}, h('a', { class: 'btn', href: '/api/export.csv' }, icon('download'), 'Export everything to CSV')),
     h('p', {}, h('a', { class: 'btn', href: '/api/backup.zip' }, icon('download'), 'Download backup (database + photos)')),
     h('p', { class: 'muted' }, 'The backup is a zip with the database and every photo. Keep a copy somewhere other than this server. Everything also lives in the data folder / Docker volume.')),
@@ -482,7 +482,7 @@ function restoreCard() {
       if (!res.ok) throw new Error(await errorText(res));
       const r = await res.json();
       S.meta = null;                                           // everything may have changed: reload it all
-      toast(`Restored ${r.items} items, ${r.sales} sales, ${r.photos} photos`);
+      toast(`Restored ${r.items} items, ${r.sales} sales, ${r.photos} photos` + (r.backup_app_version ? ` (backup from Flipr ${r.backup_app_version})` : ''));
       route();
     } catch (err) {
       status.textContent = '';

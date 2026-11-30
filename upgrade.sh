@@ -35,4 +35,4 @@ docker image prune -f >/dev/null
 
 echo "==> Status:"
 docker compose ps
-echo "Done. Flipr is at $new."
+echo "Done. Flipr $(cat VERSION) ($new)."

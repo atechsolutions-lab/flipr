@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import sqlite3
 import tempfile
@@ -8,6 +9,7 @@ from datetime import date, timedelta
 from PIL import Image
 
 import db
+import main
 
 
 def jpeg(size=(60, 40), color="red"):
@@ -186,6 +188,8 @@ def test_backup_zip_has_database_and_photos(client, make_item):
     assert "flipr-backup-" in r.headers["content-disposition"]
     z = zipfile.ZipFile(io.BytesIO(r.content))
     assert "photos/" + saved[0]["filename"] in z.namelist()
+    manifest = json.loads(z.read("manifest.json"))
+    assert manifest["app_version"] == main.APP_VERSION and manifest["schema_version"] == db.SCHEMA_VERSION
     with tempfile.TemporaryDirectory() as d:          # the snapshot must be a real, readable database containing our item
         z.extract("inventory.db", d)
         conn = sqlite3.connect(os.path.join(d, "inventory.db"))
@@ -285,6 +289,7 @@ def test_restore_brings_back_items_and_photos(client, make_item):
     r = restore(client, backup)
     assert r.status_code == 200, r.text
     assert r.json()["items"] >= 1 and r.json()["photos"] >= 1
+    assert r.json()["backup_app_version"] == main.APP_VERSION                   # read from the backup's manifest
     assert client.get(f"/api/items/{keep['id']}").status_code == 200   # back
     assert client.get(f"/api/items/{gone['id']}").status_code == 404   # created after the backup: gone
     assert os.path.exists(os.path.join(db.PHOTO_DIR, photo["filename"]))
@@ -371,6 +376,7 @@ def test_data_info_counts_and_sizes(client, make_item):
     client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.jpg", jpeg(), "image/jpeg"))])
     d = client.get("/api/data-info").json()
     assert d["schema_version"] == db.SCHEMA_VERSION
+    assert d["app_version"] == main.APP_VERSION
     assert d["items"] >= 1 and d["photos"] >= 1
     assert d["db_bytes"] > 0 and d["photo_bytes"] > 0
 
@@ -434,3 +440,16 @@ def test_new_category_can_copy_another_categorys_fields(client):
     new = client.post("/api/categories", json={"name": "Tablet", "copy_from": laptop["id"]}).json()
     cat = next(c for c in client.get("/api/meta").json()["categories"] if c["id"] == new["id"])
     assert [f["id"] for f in cat["fields"]] == [f["id"] for f in laptop["fields"]]
+
+
+def test_version_file_is_semver_and_reaches_the_api(client):
+    import re
+    assert re.fullmatch(r"\d+\.\d+\.\d+", main.APP_VERSION), main.APP_VERSION
+    assert client.get("/openapi.json").json()["info"]["version"] == main.APP_VERSION
+
+
+def test_restoring_an_old_backup_without_a_manifest_still_works(client):
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/backup.zip").content)) as z:
+        old = make_zip({n: z.read(n) for n in z.namelist() if n != "manifest.json"})
+    r = restore(client, old)
+    assert r.status_code == 200 and r.json()["backup_app_version"] == ""

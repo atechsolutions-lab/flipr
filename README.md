@@ -79,6 +79,10 @@ Data goes to `./data` (override with the `DATA_DIR` environment variable).
 - Fee = (sold price + shipping paid by buyer) × fee % + fixed fee (you can type your own total per sale).
 - Profit = sold price + shipping paid by buyer − fees − your shipping cost − (cost × units sold).
 
+## Versions
+The running version is shown in **Settings → Data** (and in `/docs`). It comes from the `VERSION` file; what changed is in [CHANGELOG.md](CHANGELOG.md).
+To cut a release: edit `VERSION` and `CHANGELOG.md`, commit, then `git tag v1.0.0 && git push --tags`.
+
 ## Backup, restore, update
 Flipr uses SQLite in WAL mode, so back up the **whole `data` folder** (it holds `inventory.db`, `-wal`/`-shm` files and `photos/`).
 ```bash
@@ -109,6 +113,7 @@ schemas.py       request validation (pydantic)
 db.py            SQLite schema, migrations (v1→v5), connection helper, first-run seed data
 money.py         dollars <-> cents helpers
 csv_import.py      CSV parsing helpers for the importer
+VERSION           app version (MAJOR.MINOR.PATCH), see CHANGELOG.md
 static/          index.html, style.css, app.js (inventory/item/sales/dashboard), settings.js, manifest + icons
 tests/           pytest suite
 data/            runtime data (git-ignored)
