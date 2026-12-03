@@ -12,6 +12,7 @@ Changes that touch the database add a migration (see `db.py`), so upgrading keep
 - Recording a sale marks that many units as sold (lowest free units first); deleting the sale frees them.
 - Every unit's tag works in Inventory search and when scanning its QR code. Labels print one per unit (the Labels button on the item, or the printer icon on a unit row).
 - Inventory works per unit: the status filter looks at each unit's status (acquired/ready/listed/removed, or sold/shipped from its sale), and Qty shows how many units match. Sell one and it drops out of "In stock" (qty goes down); pick Sold or Shipped to see the sold units. Items with no matching units are hidden.
+- Inventory quick tabs: In stock, Acquired, Ready, Listed, Sold, Shipped, Removed, All, each with a count. They replace the status dropdown; category, search and sort still apply on top.
 - Inventory: items with several units have an arrow to expand child rows, one per unit (tag, serial, status). Rows follow the status filter.
 - Label size 4 x 1 in (label printer).
 - CSV import: serials one per line fill the units; CSV export Serial column lists one serial per line.

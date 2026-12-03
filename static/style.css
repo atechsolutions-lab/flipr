@@ -268,3 +268,6 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 .unit-row .tag, .unit-row .muted { flex: 0 0 9.5rem; }
 .unit-row input { flex: 1; min-width: 0; }
 .unit-row.add-serial input { flex: 1; }
+.tabs.scroll { flex-wrap: nowrap; overflow-x: auto; }
+.tabs.scroll button { white-space: nowrap; }
+.tabs .count { margin-left: var(--s-2); font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }

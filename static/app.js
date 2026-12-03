@@ -369,7 +369,8 @@ async function viewInventory(main) {
   const bulk = h('div', { class: 'bar card', hidden: true });
 
   /* The units of an item that match the status filter. "In stock" = units not sold or removed; a status = units with that status. */
-  const unitsShown = (i) => i.units.filter((u) => F.status === 'all' || (F.status === 'active' ? ['acquired', 'ready', 'listed'].includes(u.status) : u.status === F.status));
+  const unitsWith = (i, status) => i.units.filter((u) => status === 'all' || (status === 'active' ? ['acquired', 'ready', 'listed'].includes(u.status) : u.status === status));
+  const unitsShown = (i) => unitsWith(i, F.status);
 
   const many = (i) => i.units.length > 1;
   const tracked = (i) => { const c = S.meta.categories.find((x) => x.id === i.category_id); return !!(c && c.track_units); };
@@ -383,32 +384,29 @@ async function viewInventory(main) {
     h('td', { class: 'st' }, h('span', { class: 'badge st-' + u.status }, u.status)),
     h('td', { class: 'gap', colspan: '4' }));
 
+  /* category + search text (not the status tab), shared by the list and the tab counts */
+  function matchesText(i, q) {
+    if (F.category && String(i.category_id) !== F.category) return false;
+    if (!q) return true;
+    const hay = [...i.units.map((u) => u.asset_tag), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+    return q.split(/\s+/).every((w) => hay.includes(w));
+  }
+
   function visible() {
     const q = F.q.trim().toLowerCase();
     const tagHits = q ? items.filter((i) => isTagSearch(i, q)) : [];
     if (tagHits.length) return tagHits;                // an asset tag (FL-42, fl-000042) jumps straight to that item, whatever the filters say
-    return items.filter((i) => {
-      if (!unitsShown(i).length) return false;           // filter by the status of the item's units
-      if (F.category && String(i.category_id) !== F.category) return false;
-      if (!q) return true;
-      const hay = [...i.units.map((u) => u.asset_tag), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
-      return q.split(/\s+/).every((w) => hay.includes(w));
-    }).sort(SORTS[F.sort][1]);
+    return items.filter((i) => unitsShown(i).length && matchesText(i, q)).sort(SORTS[F.sort][1]);
   }
 
-  function renderBulk() {
-    bulk.hidden = selected.size === 0; bulk.innerHTML = '';
-    if (!selected.size) return;
-    const sel = h('select', { class: 'auto', 'aria-label': 'New status' }, S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
-    bulk.append(h('b', {}, `${selected.size} selected`), 'Set status:', sel,
-      h('button', { class: 'primary', onclick: () => guard(async () => {
-        // fully sold items are skipped: their status follows their sales
-        const ids = [...selected].filter((id) => !fullySold(items.find((i) => i.id === id)));
-        for (const id of ids) await api('PATCH', `/api/items/${id}`, { status: sel.value });
-        toast(ids.length < selected.size ? `Updated ${ids.length} (sold items are skipped)` : 'Updated'); route();
-      }) }, 'Apply'),
-      h('button', { onclick: () => { location.hash = '#/labels/' + [...selected].join(','); } }, icon('printer'), 'Print labels'),
-      h('button', { onclick: () => { selected.clear(); renderRows(); } }, 'Clear'));
+  /* quick tabs: each one is just the status filter preset, with a count of items that have units in that status */
+  const TABS = [['active', 'In stock'], ['acquired', 'Acquired'], ['ready', 'Ready'], ['listed', 'Listed'], ['sold', 'Sold'], ['shipped', 'Shipped'], ['removed', 'Removed'], ['all', 'All']];
+  const tabBar = h('div', { class: 'tabs scroll', role: 'tablist', 'aria-label': 'Inventory view' });
+  function renderTabs() {
+    const q = F.q.trim().toLowerCase();
+    tabBar.replaceChildren(...TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', class: F.status === key ? 'active' : '', 'aria-selected': String(F.status === key),
+      onclick: () => { F.status = key; renderRows(); } },
+      label, h('span', { class: 'count' }, String(items.filter((i) => unitsWith(i, key).length && matchesText(i, q)).length)))));
   }
 
   function priceCell(i) {
@@ -418,6 +416,7 @@ async function viewInventory(main) {
 
   function renderRows() {
     const list = visible();
+    renderTabs();
     results.innerHTML = ''; renderBulk();
     if (!list.length) {
       results.append(emptyState(items.length ? 'No items match these filters.' : 'No items yet. Add your first one!',
@@ -449,13 +448,11 @@ async function viewInventory(main) {
   const header = pageHeader('Inventory', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'));
   const controls = h('div', { class: 'bar' },
     h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search asset tag, title, specs, serial, notes…', value: F.q, class: 'search', oninput: (e) => { F.q = e.target.value; renderRows(); } }),
-    h('select', { 'aria-label': 'Status filter', class: 'filter', value: F.status, onchange: (e) => { F.status = e.target.value; renderRows(); } },
-      h('option', { value: 'active' }, 'In stock'), h('option', { value: 'all' }, 'All'), S.meta.statuses.map((s) => h('option', { value: s }, cap(s)))),
     h('select', { 'aria-label': 'Category filter', class: 'filter', value: F.category, onchange: (e) => { F.category = e.target.value; renderRows(); } },
       h('option', { value: '' }, 'All categories'), S.meta.categories.map((c) => h('option', { value: c.id }, c.name))),
     h('select', { 'aria-label': 'Sort', class: 'filter', value: F.sort, onchange: (e) => { F.sort = e.target.value; renderRows(); } },
       Object.entries(SORTS).map(([k, v]) => h('option', { value: k }, v[0]))));
-  main.append(header, controls, bulk, results);
+  main.append(header, tabBar, controls, bulk, results);
   renderRows();
 }
 
