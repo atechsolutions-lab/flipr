@@ -472,7 +472,7 @@ async function viewItem(main, id) {
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
-    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, rows: [{ id: null, serial: '' }], location: '',
+    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, rows: [], location: '',
     date_acquired: today(), notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
@@ -500,19 +500,20 @@ async function viewItem(main, id) {
   const addSerial = (input) => {
     const value = input.value.trim();
     if (!value) { input.focus(); return; }
-    const blank = form.rows.find((r) => !r.id && !r.serial);          // fill an empty new row first, so the starting blank row is not left over
-    if (blank) blank.serial = value; else form.rows.push({ id: null, serial: value });
+    form.rows.push({ id: null, serial: value });
     S.dirty = true; renderUnits(); serialBox.querySelector('.add-serial input').focus();
   };
   function renderUnits() {
     if (!isTracked()) {                                                // plain quantity: one optional serial
+      if (!form.rows.length) form.rows.push({ id: null, serial: '' });
       const row = form.rows[0];
       serialBox.replaceChildren(h('h2', {}, 'Serial number'), h('label', { class: 'f' }, 'Optional', h('input', { type: 'text', maxlength: '300', value: row.serial, oninput: (e) => { row.serial = e.target.value; } })));
       return;
     }
     const adder = h('input', { type: 'text', maxlength: '300', placeholder: 'Type or scan a serial number, then press Enter',
       onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addSerial(e.target); } } });
-    serialBox.replaceChildren(h('h2', {}, `Serial numbers (${form.rows.length} unit${form.rows.length === 1 ? '' : 's'})`),
+    serialBox.replaceChildren(h('h2', {}, form.rows.length ? `Serial numbers (${form.rows.length} unit${form.rows.length === 1 ? '' : 's'})` : 'Serial numbers'),
+      form.rows.length ? '' : h('p', { class: 'muted' }, 'Add a serial number for each unit. Each one gets its own asset tag. With none, the item is saved as 1 unit.'),
       h('div', { class: 'unit-rows' }, form.rows.map((r, n) => h('div', { class: 'unit-row' },
         r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'New tag when saved'),
         h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } }),
@@ -523,7 +524,7 @@ async function viewItem(main, id) {
       h('div', { class: 'unit-row add-serial' }, adder, h('button', { type: 'button', onclick: () => addSerial(adder) }, icon('plus'), 'Add serial')));
   }
   function syncUnits() {                                               // after the category changes
-    if (isTracked()) { while (form.rows.length < (Number(form.quantity) || 1) && form.rows.length < 500) form.rows.push({ id: null, serial: '' }); }
+    if (item && isTracked()) { while (form.rows.length < (Number(form.quantity) || 1) && form.rows.length < 500) form.rows.push({ id: null, serial: '' }); }
     qtyField.hidden = isTracked();
     renderUnits();
   }
@@ -618,8 +619,8 @@ async function viewItem(main, id) {
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
       delete body.rows;
-      if (isTracked()) { body.quantity = form.rows.length; body.units = form.rows.map((r) => ({ id: r.id, serial: r.serial })); }   // each serial = a unit
-      else body.units = [{ id: form.rows[0].id, serial: form.rows[0].serial }];
+      if (isTracked()) { body.units = form.rows.map((r) => ({ id: r.id, serial: r.serial })); if (!body.units.length) body.units.push({ id: null, serial: '' }); body.quantity = body.units.length; }   // each serial = a unit
+      else { const r0 = form.rows[0] || { id: null, serial: '' }; body.units = [{ id: r0.id, serial: r0.serial }]; }
       if (soldOut) delete body.status;                      // sold/shipped follow the sales
       if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
       const created = await api('POST', '/api/items', body);
