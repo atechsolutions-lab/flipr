@@ -496,7 +496,7 @@ async function viewItem(main, id) {
   /* --- serials. Laptops/computers (category "track each unit"): every serial is a unit with its own asset tag, and the quantity
          is just how many serials there are. Other categories: a plain Quantity and one optional serial. --- */
   const isTracked = () => !!(cat() && cat().track_units);
-  const serialBox = h('div', { class: 'f wide' });
+  const serialBox = h('div', { class: 'card' });   // its own card at the bottom: serials are per unit, not shared details
   const addSerial = (input) => {
     const value = input.value.trim();
     if (!value) { input.focus(); return; }
@@ -507,12 +507,12 @@ async function viewItem(main, id) {
   function renderUnits() {
     if (!isTracked()) {                                                // plain quantity: one optional serial
       const row = form.rows[0];
-      serialBox.replaceChildren('Serial number (optional)', h('input', { type: 'text', maxlength: '300', value: row.serial, oninput: (e) => { row.serial = e.target.value; } }));
+      serialBox.replaceChildren(h('h2', {}, 'Serial number'), h('label', { class: 'f' }, 'Optional', h('input', { type: 'text', maxlength: '300', value: row.serial, oninput: (e) => { row.serial = e.target.value; } })));
       return;
     }
     const adder = h('input', { type: 'text', maxlength: '300', placeholder: 'Type or scan a serial number, then press Enter',
       onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addSerial(e.target); } } });
-    serialBox.replaceChildren(`Serial numbers: ${form.rows.length} unit${form.rows.length === 1 ? '' : 's'}`,
+    serialBox.replaceChildren(h('h2', {}, `Serial numbers (${form.rows.length} unit${form.rows.length === 1 ? '' : 's'})`),
       h('div', { class: 'unit-rows' }, form.rows.map((r, n) => h('div', { class: 'unit-row' },
         r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'New tag when saved'),
         h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } }),
@@ -541,7 +541,6 @@ async function viewItem(main, id) {
       field('Cost paid (each)', bind('cost', 'number', { step: 'any', min: 0 })),
       field('Asking price (each)', bind('asking_price', 'number', { step: 'any', min: 0 })),
       field('Lowest offer (each)', bind('min_offer', 'number', { step: 'any', min: 0 })),
-      serialBox,
       field('Location / shelf', bind('location')),
       field('Date acquired', bind('date_acquired', 'date')),
       h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
@@ -651,7 +650,7 @@ async function viewItem(main, id) {
     item ? h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
       await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete') : null);
 
-  const left = h('div', {}, details, specsBox);
+  const left = h('div', {}, details, specsBox, serialBox);
   // any edit in the details/specs column means "unsaved changes"
   left.addEventListener('input', () => { S.dirty = true; });
   left.addEventListener('change', () => { S.dirty = true; });
