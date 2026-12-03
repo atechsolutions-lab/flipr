@@ -118,6 +118,11 @@ td { padding: var(--s-2); border-bottom: 1px solid var(--line); vertical-align: 
 th.th-sel { width: 2rem; }
 tr.row { cursor: pointer; }
 tr.row:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+tr.child { cursor: pointer; }
+tr.child td { background: color-mix(in srgb, var(--accent) 4%, transparent); font-size: var(--fs-sm); }
+tr.child:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+tr.child td.main { padding-left: var(--s-4); }
+.toggle { margin-right: var(--s-2); padding: .1rem .3rem; }
 tr.row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .thumb { width: 56px; height: 56px; border-radius: var(--radius-sm); object-fit: cover; background: var(--line); display: block; }
 .thumb.sm { width: 40px; height: 40px; }
@@ -129,7 +134,9 @@ tr.row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (max-width: 800px) {
   .tablewrap { background: none; border: 0; box-shadow: none; padding: 0; }
   table, tbody { display: block; }
-  thead, td.cat, td.qty, td.cost, td.days { display: none; }
+  thead, td.cat, td.qty, td.cost, td.days, td.gap { display: none; }
+  tr.child { display: flex; justify-content: space-between; align-items: center; margin: -.3rem 0 .6rem var(--s-4); padding: .4rem .6rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+  tr.child td { border: 0; padding: 0; background: none !important; }
   tr.row { position: relative; display: grid; grid-template-columns: 64px 1fr auto; gap: .1rem var(--s-3); align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem; margin-bottom: .6rem; }
   tr.row td { border: 0; padding: 0; background: none !important; }
   /* the select checkbox floats over the photo corner so bulk actions work on phones too */
@@ -253,3 +260,9 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
   .label-page { box-shadow: none; margin: 0; }
   .label-page:last-child { break-after: auto; }
 }
+
+/* item form: one row per unit (asset tag + serial) */
+.unit-rows { display: flex; flex-direction: column; gap: var(--s-2); max-height: 22rem; overflow: auto; }
+.unit-row { display: flex; align-items: center; gap: var(--s-2); }
+.unit-row .tag, .unit-row .muted { flex: 0 0 9.5rem; }
+.unit-row input { flex: 1; min-width: 0; }

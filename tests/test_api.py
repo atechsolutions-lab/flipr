@@ -511,8 +511,8 @@ def test_qr_requires_password(client, monkeypatch):
 
 def test_tag_lookup_finds_the_item_ignoring_case(client, make_item):
     it = make_item(title="Scan me")
-    assert client.get(f"/api/tag/{it['asset_tag']}").json() == {"id": it["id"]}
-    assert client.get(f"/api/tag/{it['asset_tag'].lower()}").json() == {"id": it["id"]}
+    assert client.get(f"/api/tag/{it['asset_tag']}").json() == {"id": it["id"], "unit_id": it["units"][0]["id"]}
+    assert client.get(f"/api/tag/{it['asset_tag'].lower()}").json()["id"] == it["id"]
     assert client.get("/api/tag/FL-999999").status_code == 404
 
 

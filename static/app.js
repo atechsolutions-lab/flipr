@@ -14,11 +14,11 @@ const money = (n) => {
 };
 /* Does the search text name exactly this item's asset tag? "FL-000042", "fl-42" and "FL42" all find tag FL-000042. */
 function isTagSearch(item, q) {
-  if (!item.asset_tag) return false;
-  const tag = item.asset_tag.toLowerCase();
-  if (tag === q) return true;
-  const m = q.match(/^fl-?(\d+)$/), t = tag.match(/^fl-(\d+)$/);
-  return !!(m && t && Number(m[1]) === Number(t[1]));
+  const m = q.match(/^fl-?(\d+)$/);
+  return (item.units || []).some((u) => {                   // any unit's tag counts
+    const tag = u.asset_tag.toLowerCase(), t = tag.match(/^fl-(\d+)$/);
+    return tag === q || !!(m && t && Number(m[1]) === Number(t[1]));
+  });
 }
 /* In stock for at least the "stale after" setting? (only items still in stock count) */
 const isStale = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0 && i.days_in_stock != null && i.days_in_stock >= S.meta.settings.stale_days;
@@ -73,6 +73,8 @@ const ICONS = {
   archive: 'M21 8v13H3V8 M1 3h22v5H1z M10 12h4',
   undo: 'M3 7v6h6 M3 13a9 9 0 1 0 3-7.7L3 8',
   printer: 'M6 9V2h12v7 M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 14h12v8H6z',
+  'chevron-right': 'M9 18l6-6-6-6',
+  'chevron-down': 'M6 9l6 6 6-6',
   trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
 };
 function icon(name, cls) {
@@ -274,6 +276,7 @@ function combo(listId, value, onChange) {
 }
 
 /* ---------- router (with unsaved-changes guard and a guard against slow pages painting over newer ones) ---------- */
+const OPEN = new Set();                                        // item ids whose unit rows are expanded in Inventory
 const F = { q: '', status: 'active', category: '', sort: 'newest' };   // inventory filters survive navigation
 let routeSeq = 0;
 
@@ -365,15 +368,27 @@ async function viewInventory(main) {
   const results = h('div', { class: 'card tablewrap' });
   const bulk = h('div', { class: 'bar card', hidden: true });
 
+  /* The units of an item that match the status filter. "In stock" = units not sold or removed; a status = units with that status. */
+  const unitsShown = (i) => i.units.filter((u) => F.status === 'all' || (F.status === 'active' ? ['acquired', 'ready', 'listed'].includes(u.status) : u.status === F.status));
+
+  const many = (i) => i.units.length > 1;
+  /* a child row: one unit of an item, with its own tag, serial and status */
+  const unitRow = (i, u) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
+    h('td', { class: 'gap', colspan: '2' }),
+    h('td', { class: 'main' }, h('span', { class: 'tag' }, u.asset_tag), u.serial ? [' · ', u.serial] : h('span', { class: 'muted' }, ' · no serial')),
+    h('td', { class: 'cat' }),
+    h('td', { class: 'st' }, h('span', { class: 'badge st-' + u.status }, u.status)),
+    h('td', { class: 'gap', colspan: '4' }));
+
   function visible() {
     const q = F.q.trim().toLowerCase();
     const tagHits = q ? items.filter((i) => isTagSearch(i, q)) : [];
     if (tagHits.length) return tagHits;                // an asset tag (FL-42, fl-000042) jumps straight to that item, whatever the filters say
     return items.filter((i) => {
-      if (F.status === 'active' ? !['acquired', 'ready', 'listed'].includes(i.status) : (F.status !== 'all' && i.status !== F.status)) return false;
+      if (!unitsShown(i).length) return false;           // filter by the status of the item's units
       if (F.category && String(i.category_id) !== F.category) return false;
       if (!q) return true;
-      const hay = [i.asset_tag, i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+      const hay = [...i.units.map((u) => u.asset_tag), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
       return q.split(/\s+/).every((w) => hay.includes(w));
     }).sort(SORTS[F.sort][1]);
   }
@@ -410,20 +425,21 @@ async function viewInventory(main) {
       onchange: (e) => { list.forEach((i) => e.target.checked ? selected.add(i.id) : selected.delete(i.id)); renderRows(); } });
     const head = h('thead', {}, h('tr', {}, h('th', { class: 'th-sel' }, allBox), h('th', {}), h('th', {}, 'Item'), h('th', {}, 'Category'),
       h('th', {}, 'Status'), h('th', { class: 'right' }, 'Qty'), h('th', { class: 'right' }, 'Cost'), h('th', { class: 'right' }, 'Price'), h('th', { class: 'right' }, 'Days')));
-    const body = h('tbody', {}, list.map((i) => h('tr', { class: 'row', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
+    const body = h('tbody', {}, list.flatMap((i) => [h('tr', { class: 'row', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
       h('td', { class: 'sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + i.title, checked: selected.has(i.id),
         onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); renderBulk(); } })),
       h('td', { class: 'ph' }, i.cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph' }, icon('camera'))),
-      h('td', { class: 'main' }, h('div', { class: 'title' }, i.title),
-        h('div', { class: 'sub' }, h('span', { class: 'tag' }, i.asset_tag), [i.condition, extraSummary(i)].filter(Boolean).length ? ' · ' : '',
+      h('td', { class: 'main' }, h('div', { class: 'title' }, many(i) ? h('button', { type: 'button', class: 'small toggle', 'aria-expanded': String(OPEN.has(i.id)), 'aria-label': (OPEN.has(i.id) ? 'Hide' : 'Show') + ' units of ' + i.title,
+          onclick: (e) => { e.stopPropagation(); OPEN.has(i.id) ? OPEN.delete(i.id) : OPEN.add(i.id); renderRows(); } }, icon(OPEN.has(i.id) ? 'chevron-down' : 'chevron-right')) : null, i.title),
+        h('div', { class: 'sub' }, h('span', { class: 'tag' }, i.asset_tag), i.units.length > 1 ? ` +${i.units.length - 1}` : '', [i.condition, extraSummary(i)].filter(Boolean).length ? ' · ' : '',
           [i.condition, extraSummary(i)].filter(Boolean).join(' · '),
           i.location ? [' · ', icon('pin'), ' ' + i.location] : null)),
       h('td', { class: 'cat' }, i.category),
-      h('td', { class: 'st' }, h('span', { class: 'badge st-' + i.status }, i.status)),
-      h('td', { class: 'qty right' }, i.units_sold > 0 && i.remaining > 0 ? `${i.remaining} / ${i.quantity}` : i.quantity),
+      h('td', { class: 'st' }, ['active', 'all'].includes(F.status) ? h('span', { class: 'badge st-' + i.status }, i.status) : h('span', { class: 'badge st-' + F.status }, F.status)),
+      h('td', { class: 'qty right' }, unitsShown(i).length || i.units.length),    // units matching the filter: sell one and it drops out of "In stock"
       h('td', { class: 'cost right' }, money(i.cost)),
       h('td', { class: 'ask right' }, priceCell(i)),
-      h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? ''))));
+      h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? '')), ...(many(i) && OPEN.has(i.id) ? (unitsShown(i).length ? unitsShown(i) : i.units).map((u) => unitRow(i, u)) : [])]));
     results.append(h('table', {}, head, body));
   }
 
@@ -449,11 +465,11 @@ async function viewItem(main, id) {
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    serial: item.serial || '', location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    serials: item.units.map((u) => u.serial), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
-    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
+    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serials: [''], location: '',
     date_acquired: today(), notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
@@ -474,6 +490,25 @@ async function viewItem(main, id) {
     : h('select', { value: form.status, onchange: (e) => { form.status = e.target.value; } },
       S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
 
+  /* --- one row per unit: its own asset tag and serial. Existing units keep their tag; extra rows get a tag when saved --- */
+  const serialBox = h('div', { class: 'f wide' });
+  const renderSerials = () => {
+    const count = Math.min(Math.max(Math.floor(Number(form.quantity)) || 1, 1), 500);
+    while (form.serials.length < count) form.serials.push('');
+    const rowsEl = [];
+    for (let n = 0; n < count; n++) {
+      const unit = item && item.units[n];
+      rowsEl.push(h('div', { class: 'unit-row' },
+        unit ? h('span', { class: 'tag' }, unit.asset_tag) : h('span', { class: 'muted' }, 'New tag when saved'),
+        h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number',
+          value: form.serials[n], oninput: (e) => { form.serials[n] = e.target.value; } }),
+        unit && unit.sold ? h('span', { class: 'badge st-sold' }, 'sold') : null,
+        unit ? h('a', { class: 'btn small', href: '#/labels/u' + unit.id, 'aria-label': 'Print label for ' + unit.asset_tag, title: 'Print this unit\'s label' }, icon('printer')) : null));
+    }
+    serialBox.replaceChildren('Units: asset tag and serial number', h('div', { class: 'unit-rows' }, rowsEl));
+  };
+  renderSerials();
+
   const condList = conditionList();
   const details = h('div', { class: 'card' }, h('h2', {}, 'Details'),
     h('div', { class: 'grid' },
@@ -482,11 +517,11 @@ async function viewItem(main, id) {
       field('Category', catSelect),
       field('Status', statusSelect),
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
-      field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1 })),
+      field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1, oninput: (e) => { form.quantity = e.target.value; renderSerials(); } })),
       field('Cost paid (each)', bind('cost', 'number', { step: 'any', min: 0 })),
       field('Asking price (each)', bind('asking_price', 'number', { step: 'any', min: 0 })),
       field('Lowest offer (each)', bind('min_offer', 'number', { step: 'any', min: 0 })),
-      field('Serial number', bind('serial')),
+      serialBox,
       field('Location / shelf', bind('location')),
       field('Date acquired', bind('date_acquired', 'date')),
       h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
@@ -561,6 +596,12 @@ async function viewItem(main, id) {
     saving = true;
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
+      const qty = Math.max(Math.floor(Number(form.quantity)) || 1, 1);
+      delete body.serials;
+      if (item) {                                           // existing units by id, then serials for units about to be created
+        body.units = item.units.map((u, n) => ({ id: u.id, serial: form.serials[n] || '' }));
+        for (let n = item.units.length; n < qty; n++) body.units.push({ serial: form.serials[n] || '' });
+      } else body.serial = form.serials.slice(0, qty).join('\n');
       if (soldOut) delete body.status;                      // sold/shipped follow the sales
       if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
       const created = await api('POST', '/api/items', body);
@@ -577,7 +618,7 @@ async function viewItem(main, id) {
     { back: '#/inventory', badge: item ? h('span', { class: 'row-actions' }, h('span', { class: 'badge st-' + item.status }, item.status),
       h('button', { type: 'button', class: 'small', title: 'Copy the asset tag', 'aria-label': 'Copy asset tag ' + item.asset_tag,
         onclick: async () => { if (await copyText(item.asset_tag)) toast('Copied ' + item.asset_tag); } }, icon('copy'), h('span', { class: 'tag' }, item.asset_tag)),
-      h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a label with a QR code' }, icon('printer'), 'Label')) : null });
+      h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a QR label for every unit' }, icon('printer'), 'Labels')) : null });
   const actions = h('div', { class: 'sticky' },
     h('button', { class: 'primary', onclick: () => save(false) }, item ? 'Save changes' : 'Save item'),
     item ? null : h('button', { onclick: () => save(true) }, 'Save & add another'),

@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -50,6 +50,16 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- One row per physical unit of an item: its own asset tag and serial, and which sale (if any) it went out in.
+-- An item (quantity 3) keeps the shared details; its 3 units are what you tag, label and sell.
+CREATE TABLE IF NOT EXISTS units (
+    id        INTEGER PRIMARY KEY,
+    item_id   INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    asset_tag TEXT NOT NULL,
+    serial    TEXT,
+    sale_id   INTEGER REFERENCES sales(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS photos (
@@ -177,6 +187,7 @@ LISTS = {
 CATEGORIES = {
     "Laptop": [
         ("Brand", "dropdown", "Brand", 1), ("Model", "text", None, 1), ("CPU", "dropdown", "CPU", 1),
+        ("CPU model", "text", None, 1),
         ("RAM", "dropdown", "RAM size", 1), ("Storage type", "dropdown", "Storage type", 0),
         ("Storage", "dropdown", "Storage size", 1), ("Screen size", "dropdown", "Screen size", 0),
         ("Resolution", "dropdown", "Resolution", 0), ("GPU", "dropdown", "GPU", 0),
@@ -186,6 +197,7 @@ CATEGORIES = {
     ],
     "Desktop / Mini PC": [
         ("Brand", "dropdown", "Brand", 1), ("Model", "text", None, 1), ("CPU", "dropdown", "CPU", 1),
+        ("CPU model", "text", None, 1),
         ("RAM", "dropdown", "RAM size", 1), ("Storage type", "dropdown", "Storage type", 0),
         ("Storage", "dropdown", "Storage size", 1), ("GPU", "dropdown", "GPU", 0),
         ("OS", "dropdown", "OS", 0), ("Power adapter included", "yesno", None, 0),
@@ -270,6 +282,8 @@ def init_db():
                 migrate_v4_to_v5(raw)
             if version < 6:
                 migrate_v5_to_v6(raw)
+            if version < 7:
+                migrate_v6_to_v7(raw)
     finally:
         raw.close()
 
@@ -286,6 +300,8 @@ def create_schema(conn):
         conn.execute(ddl.format(t=name))
     # asset tags are unique (ignoring case); items without one yet (NULL) do not clash
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_items_asset_tag ON items(asset_tag COLLATE NOCASE)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_units_asset_tag ON units(asset_tag COLLATE NOCASE)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_units_item ON units(item_id)")
 
 
 V2_TABLES = ("platforms", "items", "listings", "sales")
@@ -415,6 +431,44 @@ def migrate_v5_to_v6(conn):
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('next_asset_no', ?)", (str(top + 1),))
     conn.execute("PRAGMA user_version = 6")
+    conn.commit()
+
+
+def next_asset_tag(conn):
+    """The next free tag, FL-000001, FL-000002 ... Numbers are never reused, even after an item is deleted."""
+    saved = conn.execute("SELECT value FROM settings WHERE key='next_asset_no'").fetchone()
+    top = conn.execute("SELECT MAX(CAST(SUBSTR(t, 4) AS INTEGER)) FROM (SELECT asset_tag AS t FROM items UNION ALL SELECT asset_tag FROM units) "
+                       "WHERE t LIKE 'FL-%'").fetchone()[0] or 0
+    number = max(int(json.loads(saved[0])) if saved else 1, top + 1)      # also steps past tags that were typed or imported
+    conn.execute("INSERT INTO settings (key, value) VALUES ('next_asset_no', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (json.dumps(number + 1),))
+    return f"FL-{number:06d}"
+
+
+def migrate_v6_to_v7(conn):
+    """v7 adds the units table: every item gets one unit per `quantity`. The first unit keeps the item's tag and serial,
+    the others get new tags. Serials typed one per line are spread over the units. Existing sales are matched to units in order."""
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS units (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        asset_tag TEXT NOT NULL, serial TEXT, sale_id INTEGER REFERENCES sales(id) ON DELETE SET NULL)""")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_units_asset_tag ON units(asset_tag COLLATE NOCASE)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_units_item ON units(item_id)")
+    if conn.execute("SELECT COUNT(*) FROM units").fetchone()[0] == 0:
+        for item_id, tag, quantity, serial in conn.execute("SELECT id, asset_tag, quantity, serial FROM items ORDER BY id").fetchall():
+            lines = [x.strip() for x in (serial or "").split("\n")]
+            unit_ids = []
+            for n in range(max(quantity, 1)):
+                unit_tag = tag if n == 0 and tag else next_asset_tag(conn)
+                cur = conn.execute("INSERT INTO units (item_id, asset_tag, serial) VALUES (?,?,?)",
+                                   (item_id, unit_tag, (lines[n] if n < len(lines) else "") or None))
+                unit_ids.append(cur.lastrowid)
+            sales = conn.execute("SELECT id, quantity FROM sales WHERE item_id=? ORDER BY id", (item_id,)).fetchall()
+            for sale_id, qty in sales:
+                for _ in range(qty):
+                    if unit_ids:
+                        conn.execute("UPDATE units SET sale_id=? WHERE id=?", (sale_id, unit_ids.pop(0)))
+    conn.execute("PRAGMA user_version = 7")
     conn.commit()
 
 

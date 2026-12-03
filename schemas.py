@@ -35,11 +35,17 @@ class ItemCreate(Base):
     asking_price: Money = None
     min_offer: Money = None
     quantity: int = Field(default=1, ge=1, le=100_000)
-    serial: ShortText = None
+    serial: LongText = None
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None
     specs: dict[str, Any] = {}
+
+
+class UnitIn(Base):
+    """A unit's serial inside an item PATCH. No id = a serial for a unit that is about to be created (quantity went up)."""
+    id: Optional[int] = None
+    serial: ShortText = None
 
 
 class ItemUpdate(Base):
@@ -52,7 +58,7 @@ class ItemUpdate(Base):
     asking_price: Money = None
     min_offer: Money = None
     quantity: Optional[Annotated[int, Field(ge=1, le=100_000)]] = None
-    serial: ShortText = None
+    units: Optional[list[UnitIn]] = None
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None

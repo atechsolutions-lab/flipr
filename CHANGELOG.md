@@ -4,6 +4,17 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 1.3.0
+### Added
+- Units: an item with quantity 3 now has 3 units, each with its own asset tag (`FL-000042`), serial number and QR label. Specs, price and photos stay shared on the item.
+- The item form lists one row per unit (tag + serial). Raising the quantity adds units with new tags; lowering it removes unsold units (highest first). Tags are never reused.
+- Recording a sale marks that many units as sold (lowest free units first); deleting the sale frees them.
+- Every unit's tag works in Inventory search and when scanning its QR code. Labels print one per unit (the Labels button on the item, or the printer icon on a unit row).
+- Inventory works per unit: the status filter looks at each unit's status (acquired/ready/listed/removed, or sold/shipped from its sale), and Qty shows how many units match. Sell one and it drops out of "In stock" (qty goes down); pick Sold or Shipped to see the sold units. Items with no matching units are hidden.
+- Inventory: items with several units have an arrow to expand child rows, one per unit (tag, serial, status). Rows follow the status filter.
+- CSV import: serials one per line fill the units; CSV export Serial column lists one serial per line.
+- Database schema v7 (units table). Existing items get one unit per quantity: the first keeps the item's tag and serial, the others get new tags. A `.v6.bak` copy is kept.
+
 ## 1.2.0
 ### Added
 - QR code labels. Each label has a QR code, the asset tag and (optionally) the item title. Scanning the QR code with a phone opens that item.

@@ -13,19 +13,29 @@ const labelOpts = { size: 'sheet30', copies: 1, skip: 0, title: true };   // rem
 
 /* Where the QR code points: the address set in Settings > General, or the address this page was opened from. */
 const labelBase = () => ((S.meta.settings.public_url || location.origin).replace(/\/+$/, ''));
-const labelLink = (item) => `${labelBase()}/#/tag/${encodeURIComponent(item.asset_tag)}`;
+const labelLink = (unit) => `${labelBase()}/#/tag/${encodeURIComponent(unit.asset_tag)}`;
 
-function labelNode(item, opts) {
+/* one label = one unit (its own tag); `item` supplies the title */
+function labelNode(item, unit, opts) {
   return h('div', { class: 'label' },
-    h('img', { class: 'qr', alt: `QR code for ${item.asset_tag}`, src: '/api/qr.svg?text=' + encodeURIComponent(labelLink(item)) }),
-    h('div', { class: 'label-text' }, h('div', { class: 'label-tag' }, item.asset_tag), opts.title ? h('div', { class: 'label-title' }, item.title) : null));
+    h('img', { class: 'qr', alt: `QR code for ${unit.asset_tag}`, src: '/api/qr.svg?text=' + encodeURIComponent(labelLink(unit)) }),
+    h('div', { class: 'label-text' }, h('div', { class: 'label-tag' }, unit.asset_tag), opts.title ? h('div', { class: 'label-title' }, item.title) : null));
 }
 
 async function viewLabels(main, arg) {
-  const wanted = (arg || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
-  const all = wanted.length ? await api('GET', '/api/items') : [];
+  /* arg = item ids (all of the item's units) and/or u<unit id>, e.g. #/labels/5,u12 */
+  const tokens = (arg || '').split(',').filter(Boolean);
+  const all = tokens.length ? await api('GET', '/api/items') : [];
   const byId = new Map(all.map((i) => [i.id, i]));
-  const items = wanted.map((id) => byId.get(id)).filter((i) => i && i.asset_tag);
+  const items = [];                                        // [{ item, unit }] in the order asked for
+  tokens.forEach((tok) => {
+    const n = Number(tok.replace(/^u/, ''));
+    if (!Number.isInteger(n) || n <= 0) return;
+    if (tok.startsWith('u')) {
+      const owner = all.find((i) => i.units.some((u) => u.id === n));
+      if (owner) items.push({ item: owner, unit: owner.units.find((u) => u.id === n) });
+    } else if (byId.has(n)) byId.get(n).units.forEach((unit) => items.push({ item: byId.get(n), unit }));
+  });
 
   const sheet = h('div', { class: 'label-sheet' });
   const pageRule = h('style', { id: 'label-page-rule' });           // @page cannot be set from a class, so it lives in this one element
@@ -37,7 +47,7 @@ async function viewLabels(main, arg) {
     pageRule.textContent = `@page { size: ${size.page}; margin: 0; }`;
     const labels = [];
     for (let s = 0; s < (per > 1 ? labelOpts.skip : 0); s++) labels.push(h('div', { class: 'label blank', 'aria-hidden': 'true' }));   // used-up spots on a part-used sheet
-    items.forEach((item) => { for (let c = 0; c < labelOpts.copies; c++) labels.push(labelNode(item, labelOpts)); });
+    items.forEach(({ item, unit }) => { for (let c = 0; c < labelOpts.copies; c++) labels.push(labelNode(item, unit, labelOpts)); });
     const pages = [];
     for (let i = 0; i < labels.length; i += per) pages.push(h('div', { class: 'label-page lp-' + labelOpts.size }, labels.slice(i, i + per)));
     sheet.replaceChildren(...pages);
@@ -55,7 +65,7 @@ async function viewLabels(main, arg) {
   skip.disabled = LABEL_SIZES[labelOpts.size].perPage === 1;
   const sameOrigin = /^(localhost|127\.|\[::1\])/.test(location.hostname);
 
-  const back = items.length === 1 ? `#/item/${items[0].id}` : '#/inventory';
+  const back = items.length && items.every((x) => x.item.id === items[0].item.id) ? `#/item/${items[0].item.id}` : '#/inventory';
   main.append(h('div', { class: 'no-print' },
     pageHeader('Print labels', { back }, h('button', { class: 'primary', disabled: !items.length, onclick: () => window.print() }, icon('printer'), 'Print')),
     !items.length ? emptyState('No items to print. Select items in the Inventory list, then choose Print labels.') : null,
