@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f6feb">
+  <script>try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t; } catch (e) { /* no storage: follow the system */ }</script>
   <title>Flipr</title>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
@@ -20,6 +21,7 @@
     <a href="#/inventory" data-route="inventory"><span data-icon="list"></span><span>Inventory</span></a>
     <a href="#/item/new" class="add child" data-route="new"><span data-icon="plus"></span><span>Add item</span></a>
     <span class="nav-grow"></span>
+    <button type="button" id="theme" class="theme-toggle"></button>
     <hr class="nav-sep">
     <a href="#/settings" data-route="settings"><span data-icon="sliders"></span><span>Settings</span></a>
   </nav>

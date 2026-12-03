@@ -75,6 +75,8 @@ const ICONS = {
   printer: 'M6 9V2h12v7 M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 14h12v8H6z',
   'chevron-right': 'M9 18l6-6-6-6',
   'chevron-down': 'M6 9l6 6 6-6',
+  sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z M12 1v2 M12 21v2 M4.2 4.2l1.4 1.4 M18.4 18.4l1.4 1.4 M1 12h2 M21 12h2 M4.2 19.8l1.4-1.4 M18.4 5.6l1.4-1.4',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
 };
 function icon(name, cls) {
@@ -86,6 +88,25 @@ function icon(name, cls) {
   return svg;
 }
 document.querySelectorAll('[data-icon]').forEach((el) => el.replaceWith(icon(el.dataset.icon)));   // icons in index.html
+
+/* Theme button in the sidebar: System -> Dark -> Light -> System. Saved in this browser; index.html applies it before the page paints. */
+(function themeToggle() {
+  const btn = document.getElementById('theme');
+  const ORDER = ['system', 'dark', 'light'];
+  const get = () => { try { const t = localStorage.getItem('theme'); return t === 'dark' || t === 'light' ? t : 'system'; } catch (e) { return 'system'; } };
+  const show = () => {
+    const t = get();
+    btn.replaceChildren(icon(t === 'light' ? 'sun' : 'moon'), h('span', {}, 'Theme: ' + cap(t)));
+    btn.setAttribute('aria-label', 'Theme: ' + t + '. Click to change.');
+  };
+  btn.addEventListener('click', () => {
+    const next = ORDER[(ORDER.indexOf(get()) + 1) % ORDER.length];
+    try { next === 'system' ? localStorage.removeItem('theme') : localStorage.setItem('theme', next); } catch (e) { /* ignore */ }
+    if (next === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = next;
+    show();
+  });
+  show();
+})();
 
 /* ---------- shared page pieces: use these instead of hand-building the same markup ---------- */
 const field = (label, control, cls) => h('label', { class: 'f ' + (cls || '') }, label, control);   // small label above a control

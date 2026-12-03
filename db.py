@@ -484,8 +484,9 @@ def migrate_v7_to_v8(conn):
     cols = [r[1] for r in conn.execute("PRAGMA table_info(categories)")]
     if "track_units" not in cols:
         conn.execute("ALTER TABLE categories ADD COLUMN track_units INTEGER NOT NULL DEFAULT 0")
-    marks = ",".join("?" * len(TRACKED_CATEGORIES))
-    conn.execute(f"UPDATE categories SET track_units = 1 WHERE name IN ({marks}) COLLATE NOCASE", TRACKED_CATEGORIES)
+    # match by name so renamed categories ("Desktops", "Mini PCs") are still found
+    conn.execute("""UPDATE categories SET track_units = 1 WHERE lower(name) LIKE '%laptop%' OR lower(name) LIKE '%desktop%'
+                    OR lower(name) LIKE '%mini pc%' OR lower(name) LIKE '%computer%'""")
     conn.execute("""UPDATE units SET sale_id = NULL WHERE item_id IN
                     (SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.track_units = 0)""")
     conn.execute("""DELETE FROM units WHERE item_id IN (SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.track_units = 0)

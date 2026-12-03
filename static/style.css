@@ -16,8 +16,13 @@
   --fs-xs: .75rem; --fs-sm: .85rem; --fs-h2: 1.05rem; --fs-h1: 1.4rem; --fs-kpi: 1.5rem;
   --nav-h: 0px;                                 /* height of the phone bottom bar (set in the phone media query) */
 }
+/* Theme: follows the system unless the sidebar toggle set data-theme="dark" or "light" on <html> (same dark colors listed twice, CSS cannot share them) */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #0e1116; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #2d333b;
+          --accent: #4493f8; --accent-text: #0e1116; --good: #3fb950; --bad: #f85149; --warn: #d29922; --on-bad: #0e1116;
+          --toast-bg: #2d333b; --toast-text: #e6edf3; --shadow: none; --pop-shadow: 0 6px 24px rgba(0,0,0,.6); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0e1116; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #2d333b;
+  :root:not([data-theme="light"]) { --bg: #0e1116; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #2d333b;
           --accent: #4493f8; --accent-text: #0e1116; --good: #3fb950; --bad: #f85149; --warn: #d29922; --on-bad: #0e1116;
           --toast-bg: #2d333b; --toast-text: #e6edf3; --shadow: none; --pop-shadow: 0 6px 24px rgba(0,0,0,.6); }
 }
@@ -41,7 +46,9 @@ a { color: var(--accent); }
 
 /* ---- navigation ---- */
 #nav { position: fixed; z-index: 20; display: flex; background: var(--card); border: 0 solid var(--line); }
-#nav a { display: flex; align-items: center; gap: var(--s-3); color: var(--text); text-decoration: none; padding: var(--s-3) .9rem; border-radius: var(--radius-sm); }
+#nav a, #nav .theme-toggle { display: flex; align-items: center; gap: var(--s-3); color: var(--text); text-decoration: none; padding: var(--s-3) .9rem; border-radius: var(--radius-sm); }
+#nav .theme-toggle { width: 100%; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+#nav .theme-toggle:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 #nav a.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600; }
 #nav a.add { color: var(--accent); font-weight: 600; }
 #nav .icon { width: 1.25rem; height: 1.25rem; }
@@ -62,7 +69,7 @@ main.busy { opacity: .55; transition: opacity .2s .25s; }      /* dims only if a
   :root { --nav-h: 3.9rem; }
   #nav { bottom: 0; left: 0; right: 0; height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px)); justify-content: space-around;
          border-top-width: 1px; padding: var(--s-1) var(--s-1) env(safe-area-inset-bottom, 0px); }
-  #nav .brand, .nav-sep, .nav-grow { display: none; }
+  #nav .brand, .nav-sep, .nav-grow, .theme-toggle { display: none; }
   #nav a { flex-direction: column; justify-content: center; gap: 2px; font-size: var(--fs-xs); padding: var(--s-1) var(--s-3); }
   #nav .icon { width: 1.4rem; height: 1.4rem; }
   main { padding: var(--s-3); padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + var(--s-4)); }
