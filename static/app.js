@@ -307,18 +307,18 @@ async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || '#/dashboard';
   const [, rawPage, arg] = hash.split('/');
-  const page = ['dashboard', 'inventory', 'settings', 'item', 'labels', 'tag'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
+  const page = ['dashboard', 'inventory', 'settings', 'item', 'unit', 'labels', 'tag'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
   const oldRule = document.getElementById('label-page-rule'); if (oldRule) oldRule.remove();   // the label page's @page rule must not leak to other pages
   if (page === 'tag') {                            // someone scanned a QR code: open the item that has this asset tag
     try {
       const found = await api('GET', `/api/tag/${encodeURIComponent(decodeURIComponent(arg || ''))}`);
-      if (seq === routeSeq) location.replace(`#/item/${found.id}`);
+      if (seq === routeSeq) location.replace(found.tracked ? `#/unit/${found.unit_id}` : `#/item/${found.id}`);   // laptops: straight to that unit
     } catch (e) { toast(e.message, true); if (seq === routeSeq) location.replace('#/inventory'); }
     return;
   }
   $main().classList.add('busy');                   // dims the old page only if the new one is slow
   document.querySelectorAll('#nav a').forEach((a) => {
-    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'labels'].includes(page) ? 'inventory' : page);
+    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'unit', 'labels'].includes(page) ? 'inventory' : page);
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -328,6 +328,7 @@ async function route() {
     if (page === 'dashboard') await viewDashboard(view);
     else if (page === 'settings') await viewSettings(view);
     else if (page === 'item') await viewItem(view, arg === 'new' ? null : Number(arg));
+    else if (page === 'unit') await viewUnit(view, Number(arg));
     else if (page === 'labels') await viewLabels(view, arg);
     else await viewInventory(view);                // page is always one of the known routes here
   } catch (e) { view.append(h('div', { class: 'card bad' }, 'Error: ' + e.message)); }
@@ -402,7 +403,8 @@ async function viewInventory(main) {
   /* a child row: one unit of an item, with its own tag, serial and status */
   const unitRow = (i, u) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
     h('td', { class: 'gap', colspan: '2' }),
-    h('td', { class: 'main' }, h('span', { class: 'tag' }, u.asset_tag), u.serial ? [' · ', u.serial] : h('span', { class: 'muted' }, ' · no serial')),
+    h('td', { class: 'main' }, h('a', { class: 'tag', href: '#/unit/' + u.id, onclick: (e) => e.stopPropagation() }, u.asset_tag), u.serial ? [' · ', u.serial] : h('span', { class: 'muted' }, ' · no serial'),
+      u.spec_text.some((x) => x.custom) ? h('span', { class: 'muted' }, ' · ' + u.spec_text.filter((x) => x.custom).map((x) => x.value).join(', ')) : null),
     h('td', { class: 'cat' }),
     h('td', { class: 'st' }, h('span', { class: 'badge st-' + u.status }, u.status)),
     h('td', { class: 'gap', colspan: '4' }));
@@ -411,7 +413,7 @@ async function viewInventory(main) {
   function matchesText(i, q) {
     if (F.category && String(i.category_id) !== F.category) return false;
     if (!q) return true;
-    const hay = [...i.units.map((u) => u.asset_tag), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+    const hay = [...i.units.map((u) => u.asset_tag), ...i.units.flatMap((u) => u.spec_text.filter((x) => x.custom).map((x) => x.value)), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
     return q.split(/\s+/).every((w) => hay.includes(w));
   }
 
@@ -496,13 +498,68 @@ async function viewInventory(main) {
 /* =====================================================================
    ITEM FORM (add + edit)
    ===================================================================== */
+/* One spec field's input (dropdown, number, yes/no or text) editing `specs[f.key]`. Used by the item form and the unit page. */
+function specControl(f, specs) {
+  const set = (v) => { if (v === '' || v === null || v === undefined) delete specs[f.key]; else specs[f.key] = v; };
+  const cur = specs[f.key];
+  if (f.type === 'dropdown') return field(f.label, combo(f.list_id, cur, set));
+  if (f.type === 'number') return field(f.label, h('input', { type: 'number', step: 'any', value: cur ?? '', oninput: (e) => set(e.target.value === '' ? null : Number(e.target.value)) }));
+  if (f.type === 'yesno') return field(f.label, h('select', { value: cur === undefined ? '' : cur ? 'y' : 'n', onchange: (e) => set(e.target.value === '' ? null : e.target.value === 'y') },
+    h('option', { value: '' }, '—'), h('option', { value: 'y' }, 'Yes'), h('option', { value: 'n' }, 'No')));
+  return field(f.label, h('input', { type: 'text', maxlength: '300', value: cur ?? '', oninput: (e) => set(e.target.value) }));
+}
+
+/* ---------- one unit (asset tag): its serial and its own copy of the specs ---------- */
+async function viewUnit(main, id) {
+  const item = await api('GET', `/api/units/${id}`);
+  const unit = item.units.find((u) => u.id === id);
+  const c = S.meta.categories.find((x) => x.id === item.category_id);
+  const form = { serial: unit.serial, specs: { ...unit.specs } };
+
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const specsBox = h('div', { class: 'card' });
+  function renderSpecs() {
+    specsBox.replaceChildren(h('h2', {}, `${c.name} specs`),
+      h('p', { class: 'muted' }, `Fields you leave alone follow the item "${item.title}". Change one and only ${unit.asset_tag} changes.`),
+      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => h('div', {}, specControl(f, form.specs),
+        same(form.specs[f.key], item.specs[f.key]) ? null
+          : h('div', { class: 'sub' }, `Item: ${item.spec_text.find((x) => x.key === f.key)?.value ?? 'blank'} · `,
+            h('button', { type: 'button', class: 'small', onclick: () => {
+              if (item.specs[f.key] === undefined) delete form.specs[f.key]; else form.specs[f.key] = item.specs[f.key];
+              S.dirty = true; renderSpecs();
+            } }, 'Use item value'))))) : emptyState('This category has no fields yet.'));
+  }
+  renderSpecs();
+
+  const details = h('div', { class: 'card' }, h('h2', {}, 'Asset'),
+    h('div', { class: 'grid' },
+      field('Asset tag', h('input', { type: 'text', value: unit.asset_tag, disabled: true })),
+      field('Serial number', h('input', { type: 'text', maxlength: '300', value: form.serial, oninput: (e) => { form.serial = e.target.value; } })),
+      field('Status', h('div', {}, h('span', { class: 'badge st-' + unit.status }, unit.status))),
+      field('Item', h('a', { href: '#/item/' + item.id }, item.title))));
+
+  async function save() {
+    await guard(async () => {
+      await api('PATCH', `/api/units/${id}`, { serial: form.serial, specs: form.specs });
+      S.dirty = false; toast('Saved'); route();
+    });
+  }
+  const wrap = h('div', {}, details, specsBox);
+  wrap.addEventListener('input', () => { S.dirty = true; });
+  wrap.addEventListener('change', () => { S.dirty = true; });
+  main.append(
+    pageHeader(unit.asset_tag, { back: `#/item/${item.id}`, badge: h('a', { class: 'btn small', href: '#/labels/u' + id, title: 'Print this unit\'s label' }, icon('printer'), 'Label') }),
+    wrap, h('div', { class: 'sticky' }, h('button', { class: 'primary', onclick: save }, 'Save changes'),
+      h('a', { class: 'btn', href: '#/item/' + item.id }, 'Back to item')));
+}
+
 async function viewItem(main, id) {
   const item = id ? await api('GET', `/api/items/${id}`) : null;
   const lastCat = Number((() => { try { return localStorage.getItem('lastCategory'); } catch (e) { return null; } })());
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, status: u.status, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, status: u.status, custom: u.custom.length, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
@@ -552,7 +609,7 @@ async function viewItem(main, id) {
         h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Asset tag'), h('th', {}, 'Serial number'), h('th', {}, 'Status'), h('th', {}))),
         h('tbody', {}, form.rows.map((r, n) => h('tr', {},
           h('td', { class: 'muted' }, String(n + 1)),
-          h('td', {}, r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'Assigned on save')),
+          h('td', {}, r.id ? [h('a', { class: 'tag', href: '#/unit/' + r.id, title: 'Open this unit: its serial and specs' }, r.tag), r.custom ? h('div', { class: 'sub' }, `${r.custom} custom spec${r.custom === 1 ? '' : 's'}`) : null] : h('span', { class: 'muted' }, 'Assigned on save')),
           h('td', {}, h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } })),
           h('td', {}, r.id ? h('span', { class: 'badge st-' + r.status }, r.status) : h('span', { class: 'badge' }, 'new')),
           h('td', { class: 'right nowrap' },
@@ -595,16 +652,7 @@ async function viewItem(main, id) {
     form.specs = keep;
     specsBox.innerHTML = '';
     specsBox.append(h('h2', {}, `${c.name} specs`),
-      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => specControl(f))) : emptyState('No extra fields yet — add some under Settings → Categories.'));
-  }
-  function specControl(f) {
-    const set = (v) => { if (v === '' || v === null || v === undefined) delete form.specs[f.key]; else form.specs[f.key] = v; };
-    const cur = form.specs[f.key];
-    if (f.type === 'dropdown') return field(f.label, combo(f.list_id, cur, set));
-    if (f.type === 'number') return field(f.label, h('input', { type: 'number', step: 'any', value: cur ?? '', oninput: (e) => set(e.target.value === '' ? null : Number(e.target.value)) }));
-    if (f.type === 'yesno') return field(f.label, h('select', { value: cur === undefined ? '' : cur ? 'y' : 'n', onchange: (e) => set(e.target.value === '' ? null : e.target.value === 'y') },
-      h('option', { value: '' }, '—'), h('option', { value: 'y' }, 'Yes'), h('option', { value: 'n' }, 'No')));
-    return field(f.label, h('input', { type: 'text', maxlength: '300', value: cur ?? '', oninput: (e) => set(e.target.value) }));
+      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => specControl(f, form.specs))) : emptyState('No extra fields yet — add some under Settings → Categories.'));
   }
   function autoTitle() {
     return cat().fields.filter((f) => f.in_title && form.specs[f.key] !== undefined).map((f) => {

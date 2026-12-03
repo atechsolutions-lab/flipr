@@ -25,6 +25,12 @@ class Base(BaseModel):
 
 
 # ---------------------------------------------------------------- items
+class UnitUpdate(Base):
+    """PATCH /api/units/{id}: serial and/or the unit's full wanted specs."""
+    serial: ShortText = None
+    specs: Optional[dict[str, Any]] = None
+
+
 class UnitIn(Base):
     """A unit's serial inside an item PATCH. No id = a serial for a unit that is about to be created (quantity went up)."""
     id: Optional[int] = None

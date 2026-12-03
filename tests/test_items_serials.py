@@ -16,7 +16,7 @@ def test_quantity_makes_one_unit_per_piece_with_own_tags_and_serials(make_item):
 def test_every_unit_tag_finds_the_item(client, make_item):
     item = make_item(quantity=2)
     for u in item["units"]:
-        assert client.get(f"/api/tag/{u['asset_tag']}").json() == {"id": item["id"], "unit_id": u["id"]}
+        assert client.get(f"/api/tag/{u['asset_tag']}").json() == {"id": item["id"], "unit_id": u["id"], "tracked": True}
 
 
 def test_edit_serials_and_grow_and_shrink(client, make_item):
@@ -126,3 +126,47 @@ def test_migration_v7_to_v8_collapses_untracked_units():
     db.migrate_v7_to_v8(conn)
     assert conn.execute("SELECT name, track_units FROM categories ORDER BY id").fetchall() == [("Laptop", 1), ("RAM", 0)]
     assert conn.execute("SELECT item_id, asset_tag, sale_id FROM units ORDER BY id").fetchall() == [(1, "FL-000001", None), (1, "FL-000002", None), (2, "FL-000004", None)]
+
+
+def _ram_setup(client, laptop):
+    ram = next(f for f in laptop["fields"] if f["label"] == "RAM")
+    lst = next(l for l in client.get("/api/meta").json()["lists"] if l["id"] == ram["list_id"])
+    opt = {o["value"]: o["id"] for o in lst["options"]}
+    return ram["key"], opt["16GB"], opt["32GB"]
+
+
+def test_unit_specs_override_only_what_differs(client, laptop, make_item):
+    key, gb16, gb32 = _ram_setup(client, laptop)
+    item = make_item(quantity=2, specs={key: gb32}, serial="A\nB")
+    a, b = item["units"]
+    # unit A is really a 16GB machine
+    r = client.patch(f"/api/units/{a['id']}", json={"specs": {**item["specs"], key: gb16}}).json()
+    ua, ub = r["units"]
+    assert ua["specs"][key] == gb16 and ua["custom"] == [key]
+    assert ub["specs"][key] == gb32 and ub["custom"] == []
+    assert r["specs"][key] == gb32                       # the item itself is untouched
+    # the rest keeps following the item: change the item and B follows, A keeps its own
+    gb_other = next(o["id"] for o in next(l for l in client.get("/api/meta").json()["lists"] if l["name"] == "RAM size")["options"] if o["value"] == "8GB")
+    r = client.patch(f"/api/items/{item['id']}", json={"specs": {key: gb_other}}).json()
+    assert r["units"][0]["specs"][key] == gb16 and r["units"][1]["specs"][key] == gb_other
+    # putting the unit back to the item's value drops the override
+    r = client.patch(f"/api/units/{a['id']}", json={"specs": {key: gb_other}}).json()
+    assert r["units"][0]["custom"] == []
+
+
+def test_unit_can_blank_a_spec_and_edit_its_serial(client, laptop, make_item):
+    key, gb16, gb32 = _ram_setup(client, laptop)
+    item = make_item(specs={key: gb32})
+    u = item["units"][0]
+    r = client.patch(f"/api/units/{u['id']}", json={"serial": "NEW-SN", "specs": {}}).json()
+    assert r["units"][0]["serial"] == "NEW-SN" and key not in r["units"][0]["specs"] and r["units"][0]["custom"] == [key]
+    assert client.get(f"/api/units/{u['id']}").json()["id"] == item["id"]
+    assert client.patch("/api/units/999999", json={"serial": "x"}).status_code == 404
+
+
+def test_migration_v8_to_v9_adds_unit_specs():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE units (id INTEGER PRIMARY KEY, item_id INTEGER)")
+    conn.execute("INSERT INTO units VALUES (1, 1)")
+    db.migrate_v8_to_v9(conn)
+    assert conn.execute("SELECT specs FROM units").fetchone() == ("{}",)

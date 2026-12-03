@@ -730,6 +730,8 @@ def update_item(item_id: int, body: sc.ItemUpdate):
                     conn.execute("UPDATE units SET serial=? WHERE id=?", (serial, u.id))
                 elif u.id is None:
                     new_serials.append(serial or "")
+        if "category_id" in data and data["category_id"] != existing["category_id"]:
+            conn.execute("UPDATE units SET specs='{}' WHERE item_id=?", (item_id,))   # the old category's fields no longer apply
         sync_units(conn, item_id, new_serials)
         sync_status(conn, item_id)
         return load_items(conn, item_id)[0]
@@ -767,6 +769,27 @@ def sale_out(s, cost_cents):
     return public, m
 
 
+def spec_view(specs, cat_fields, labels):
+    """Readable spec list [{label, value}] and the in-title values for a {field key: value} dict."""
+    shown, title_bits = [], []
+    for f in cat_fields:
+        value = specs.get(f["key"])
+        if value is None:
+            continue
+        if f["type"] == "dropdown":
+            value = labels.get(value)
+        elif f["type"] == "yesno":
+            value = "Yes" if value else "No"
+        elif f["type"] == "number" and float(value).is_integer():
+            value = int(value)
+        if value in (None, ""):
+            continue
+        shown.append({"label": f["label"], "key": f["key"], "value": str(value)})
+        if f["in_title"]:
+            title_bits.append(str(value))
+    return shown, title_bits
+
+
 def load_items(conn, item_id=None, internal=False):
     """Items with category, photos, listings, sales and readable spec text.
     internal=True keeps the exact cents under "_c" for the dashboard."""
@@ -795,29 +818,21 @@ def load_items(conn, item_id=None, internal=False):
         specs = json.loads(it["specs"] or "{}")
         it["specs"] = specs
         it["condition"] = labels.get(it["condition_id"])
-        shown, title_bits = [], []
-        for f in fields.get(it["category_id"], []):
-            value = specs.get(f["key"])
-            if value is None:
-                continue
-            if f["type"] == "dropdown":
-                value = labels.get(value)
-            elif f["type"] == "yesno":
-                value = "Yes" if value else "No"
-            elif f["type"] == "number" and float(value).is_integer():
-                value = int(value)
-            if value in (None, ""):
-                continue
-            shown.append({"label": f["label"], "value": str(value)})
-            if f["in_title"]:
-                title_bits.append(str(value))
+        shown, title_bits = spec_view(specs, fields.get(it["category_id"], []), labels)
         it["spec_text"] = shown
         it["summary"] = " · ".join(title_bits)
         shipped_sales = {x["id"] for x in sales.get(it["id"], []) if x["shipped"]}
         # a unit's own status: sold/shipped from its sale, otherwise the item's manual status (acquired/ready/listed/removed)
         unit_status = lambda u: ("shipped" if u["sale_id"] in shipped_sales else "sold") if u["sold"] else it["status"]
-        it["units"] = [{"id": u["id"], "asset_tag": u["asset_tag"], "serial": u["serial"] or "", "sold": u["sold"], "status": unit_status(u)}
-                       for u in units.get(it["id"], [])]
+        it["units"] = []
+        for u in units.get(it["id"], []):
+            overrides = json.loads(u["specs"] or "{}")                         # only the fields this unit changes (None = blanked)
+            effective = {k: v for k, v in {**specs, **overrides}.items() if v is not None}
+            u_shown, u_bits = spec_view(effective, fields.get(it["category_id"], []), labels)
+            for row in u_shown:
+                row["custom"] = row["key"] in overrides
+            it["units"].append({"id": u["id"], "asset_tag": u["asset_tag"], "serial": u["serial"] or "", "sold": u["sold"], "status": unit_status(u),
+                                "specs": effective, "custom": sorted(overrides), "spec_text": u_shown, "summary": " · ".join(u_bits)})
         if it["units"]:
             it["asset_tag"] = it["units"][0]["asset_tag"]
         it["serial"] = "\n".join(u["serial"] for u in it["units"])    # all serials, one per line (search + CSV export)
@@ -866,11 +881,43 @@ def get_item(item_id: int):
         return found[0]
 
 
+@app.get("/api/units/{unit_id}")
+def get_unit(unit_id: int):
+    """The item a unit belongs to (with all its units); the unit page picks its own unit out of it."""
+    with db.session() as conn:
+        unit = need(conn, "SELECT item_id FROM units WHERE id=?", (unit_id,), "Unit")
+        return load_items(conn, unit["item_id"])[0]
+
+
+@app.patch("/api/units/{unit_id}")
+def update_unit(unit_id: int, body: sc.UnitUpdate):
+    """Change one unit: its serial and/or its specs. `specs` is the unit's full wanted spec set; only the fields that differ
+    from the item are stored (as overrides), so the rest keeps following the item."""
+    with db.session() as conn:
+        unit = need(conn, "SELECT * FROM units WHERE id=?", (unit_id,), "Unit")
+        item = need(conn, "SELECT * FROM items WHERE id=?", (unit["item_id"],), "Item")
+        data = body.model_dump(exclude_unset=True)
+        if "serial" in data:
+            conn.execute("UPDATE units SET serial=? WHERE id=?", ((data["serial"] or "").strip() or None, unit_id))
+        if data.get("specs") is not None:
+            wanted = sanitize_specs(conn, item["category_id"], data["specs"])
+            base = json.loads(item["specs"] or "{}")
+            overrides = {k: v for k, v in wanted.items() if base.get(k) != v}
+            overrides.update({k: None for k in base if k not in wanted})        # the item has a value, this unit has none
+            touch_options(conn, wanted, None)
+            conn.execute("UPDATE units SET specs=? WHERE id=?", (json.dumps(overrides), unit_id))
+        conn.execute("UPDATE items SET updated_at=? WHERE id=?", (now(), item["id"]))
+        return load_items(conn, item["id"])[0]
+
+
 @app.get("/api/tag/{tag}")
 def find_by_tag(tag: str):
     """Which item has this asset tag? (QR codes link to #/tag/FL-000042, which the app resolves with this.)"""
     with db.session() as conn:
-        found = one(conn, "SELECT item_id AS id, id AS unit_id FROM units WHERE asset_tag = ? COLLATE NOCASE", (tag,))
+        found = one(conn, "SELECT u.item_id AS id, u.id AS unit_id, c.track_units AS tracked FROM units u JOIN items i ON i.id = u.item_id "
+                         "JOIN categories c ON c.id = i.category_id WHERE u.asset_tag = ? COLLATE NOCASE", (tag,))
+        if found:
+            found["tracked"] = bool(found["tracked"])
     if not found:
         raise HTTPException(404, f"No item has asset tag {tag}")
     return found

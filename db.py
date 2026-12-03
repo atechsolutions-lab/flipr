@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS units (
     item_id   INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     asset_tag TEXT NOT NULL,
     serial    TEXT,
-    sale_id   INTEGER REFERENCES sales(id) ON DELETE SET NULL
+    sale_id   INTEGER REFERENCES sales(id) ON DELETE SET NULL,
+    specs     TEXT NOT NULL DEFAULT '{}'   -- JSON overrides of the item's specs for this one unit (only what differs)
 );
 
 CREATE TABLE IF NOT EXISTS photos (
@@ -287,6 +288,8 @@ def init_db():
                 migrate_v6_to_v7(raw)
             if version < 8:
                 migrate_v7_to_v8(raw)
+            if version < 9:
+                migrate_v8_to_v9(raw)
     finally:
         raw.close()
 
@@ -472,6 +475,15 @@ def migrate_v6_to_v7(conn):
                     if unit_ids:
                         conn.execute("UPDATE units SET sale_id=? WHERE id=?", (sale_id, unit_ids.pop(0)))
     conn.execute("PRAGMA user_version = 7")
+    conn.commit()
+
+
+def migrate_v8_to_v9(conn):
+    """v9: units can override the item's specs (units.specs, JSON of only the fields that differ). Existing units override nothing."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(units)")]
+    if "specs" not in cols:
+        conn.execute("ALTER TABLE units ADD COLUMN specs TEXT NOT NULL DEFAULT '{}'")
+    conn.execute("PRAGMA user_version = 9")
     conn.commit()
 
 
