@@ -52,12 +52,16 @@ main.busy { opacity: .55; transition: opacity .2s .25s; }      /* dims only if a
 @media (min-width: 801px) {
   #nav { top: 0; bottom: 0; left: 0; width: 210px; flex-direction: column; padding: var(--s-4) var(--s-3); border-right-width: 1px; }
   main { margin-left: 210px; }
+  #nav { gap: var(--s-1); }
+  .nav-sep { width: 100%; border: 0; border-top: 1px solid var(--line); margin: var(--s-2) 0; }
+  .nav-grow { flex: 1; }                                        /* pushes Settings to the bottom of the sidebar */
+  #nav a.child { margin-left: var(--s-4); padding: var(--s-2) .9rem; font-size: var(--fs-sm); }   /* Add item sits under Inventory */
 }
 @media (max-width: 800px) {
   :root { --nav-h: 3.9rem; }
   #nav { bottom: 0; left: 0; right: 0; height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px)); justify-content: space-around;
          border-top-width: 1px; padding: var(--s-1) var(--s-1) env(safe-area-inset-bottom, 0px); }
-  #nav .brand { display: none; }
+  #nav .brand, .nav-sep, .nav-grow { display: none; }
   #nav a { flex-direction: column; justify-content: center; gap: 2px; font-size: var(--fs-xs); padding: var(--s-1) var(--s-3); }
   #nav .icon { width: 1.4rem; height: 1.4rem; }
   main { padding: var(--s-3); padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + var(--s-4)); }
