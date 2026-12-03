@@ -54,7 +54,8 @@ main.busy { opacity: .55; transition: opacity .2s .25s; }      /* dims only if a
   main { margin-left: 210px; }
   #nav { gap: var(--s-1); }
   .nav-sep { width: 100%; border: 0; border-top: 1px solid var(--line); margin: var(--s-2) 0; }
-  .nav-grow { flex: 1; }                                        /* pushes Settings to the bottom of the sidebar */
+  .nav-grow { flex: 1 1 auto; }
+  #nav > .nav-sep:last-of-type { margin-top: auto; }                                        /* pushes Settings to the bottom of the sidebar */
   #nav a.child { margin-left: var(--s-4); padding: var(--s-2) .9rem; font-size: var(--fs-sm); }   /* Add item sits under Inventory */
 }
 @media (max-width: 800px) {
@@ -275,3 +276,4 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 .tabs.scroll { flex-wrap: nowrap; overflow-x: auto; }
 .tabs.scroll button { white-space: nowrap; }
 .tabs .count { margin-left: var(--s-2); font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }
+.zero { text-align: center; font-size: var(--fs-lg, 1.4rem); padding: var(--s-4); margin: 0; }

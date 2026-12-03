@@ -1510,4 +1510,9 @@ app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), na
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(BASE_DIR, "static", "index.html"))
+    """The page, with ?v=<last change> on its css/js links so a browser never runs a stale copy after an update."""
+    folder = os.path.join(BASE_DIR, "static")
+    stamp = int(max(os.path.getmtime(os.path.join(folder, f)) for f in os.listdir(folder) if f.endswith((".html", ".css", ".js"))))
+    with open(os.path.join(folder, "index.html"), encoding="utf-8") as f:
+        html = re.sub(r'(/static/[\w.-]+\.(?:css|js))"', rf'\1?v={stamp}"', f.read())
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})

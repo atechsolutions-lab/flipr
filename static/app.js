@@ -409,6 +409,21 @@ async function viewInventory(main) {
       label, h('span', { class: 'count' }, String(items.filter((i) => unitsWith(i, key).length && matchesText(i, q)).length)))));
   }
 
+  function renderBulk() {
+    bulk.hidden = selected.size === 0; bulk.innerHTML = '';
+    if (!selected.size) return;
+    const sel = h('select', { class: 'auto', 'aria-label': 'New status' }, S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
+    bulk.append(h('b', {}, `${selected.size} selected`), 'Set status:', sel,
+      h('button', { class: 'primary', onclick: () => guard(async () => {
+        // fully sold items are skipped: their status follows their sales
+        const ids = [...selected].filter((id) => !fullySold(items.find((i) => i.id === id)));
+        for (const id of ids) await api('PATCH', `/api/items/${id}`, { status: sel.value });
+        toast(ids.length < selected.size ? `Updated ${ids.length} (sold items are skipped)` : 'Updated'); route();
+      }) }, 'Apply'),
+      h('button', { onclick: () => { location.hash = '#/labels/' + [...selected].join(','); } }, icon('printer'), 'Print labels'),
+      h('button', { onclick: () => { selected.clear(); renderRows(); } }, 'Clear'));
+  }
+
   function priceCell(i) {
     if (fullySold(i)) return h('span', { class: 'good' }, money(i.sold_total));
     return h('span', {}, money(i.asking_price), i.units_sold > 0 ? h('div', { class: 'sub' }, `${i.units_sold} sold`) : null);
@@ -419,8 +434,7 @@ async function viewInventory(main) {
     renderTabs();
     results.innerHTML = ''; renderBulk();
     if (!list.length) {
-      results.append(emptyState(items.length ? 'No items match these filters.' : 'No items yet. Add your first one!',
-        h('div', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'))));
+      results.append(h('p', { class: 'muted zero' }, '0'));      // nothing here: just a 0
       return;
     }
     const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all', checked: list.every((i) => selected.has(i.id)),
