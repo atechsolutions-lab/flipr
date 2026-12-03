@@ -223,8 +223,12 @@ async function loadMeta() { S.meta = await api('GET', '/api/meta'); }
 /* ---------- dropdown helpers ---------- */
 const listById = (id) => S.meta.lists.find((l) => l.id === id);
 const natural = (a, b) => a.value.localeCompare(b.value, undefined, { numeric: true, sensitivity: 'base' });
+/* "16GB", "1TB", '24"', "3200MHz": a number plus an optional unit, as one comparable size (so 512GB < 1TB and 48GB lands between 32GB and 64GB) */
+const UNIT_SIZE = { tb: 1e6, gb: 1e3, mb: 1, ghz: 1e3, mhz: 1, hz: 1 };
+const sizeOf = (v) => { const m = String(v).trim().match(/^(\d+(?:\.\d+)?)\s*([a-z]*)"?$/i); return m && (m[2] === '' || UNIT_SIZE[m[2].toLowerCase()]) ? Number(m[1]) * (UNIT_SIZE[m[2].toLowerCase()] || 1) : null; };
 function sortedOptions(list, includeArchived) {
   const opts = list.options.filter((o) => includeArchived || !o.archived);
+  if (opts.length && opts.every((o) => sizeOf(o.value) !== null)) return opts.slice().sort((a, b) => sizeOf(a.value) - sizeOf(b.value) || natural(a, b));   // sizes: smallest first, even for a value just added
   return list.manual ? opts.slice().sort((a, b) => a.sort - b.sort || a.id - b.id) : opts.slice().sort(natural);
 }
 const optionLabel = (id) => { for (const l of S.meta.lists) { const o = l.options.find((x) => x.id === id); if (o) return o.value; } return ''; };
@@ -264,8 +268,6 @@ function combo(listId, value, onChange) {
     const all = sortedOptions(list, false);
     const rows = [];
     if (!q) {
-      const recent = all.filter((o) => o.last_used).sort((a, b) => b.last_used.localeCompare(a.last_used)).slice(0, 5);
-      if (recent.length) { rows.push({ grp: 'Recent' }); recent.forEach((o) => rows.push({ o })); rows.push({ grp: 'All' }); }
       all.forEach((o) => rows.push({ o }));
     } else {
       all.filter((o) => o.value.toLowerCase().includes(q)).forEach((o) => rows.push({ o }));
