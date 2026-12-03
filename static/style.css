@@ -284,3 +284,12 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 .tabs.scroll button { white-space: nowrap; }
 .tabs .count { margin-left: var(--s-2); font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }
 .zero { text-align: center; font-size: var(--fs-lg, 1.4rem); padding: var(--s-4); margin: 0; }
+
+/* item form: units as a clear table (asset tag, serial, status, actions) */
+.unit-wrap { overflow-x: auto; margin-bottom: var(--s-3); }
+table.unit-table { display: table; width: 100%; }
+.unit-table thead { display: table-header-group; }
+.unit-table tbody { display: table-row-group; }
+.unit-table td, .unit-table th { padding: var(--s-2); vertical-align: middle; }
+.unit-table td:nth-child(3) { width: 45%; }
+.unit-table input { width: 100%; min-width: 9rem; }

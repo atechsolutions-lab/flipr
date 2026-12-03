@@ -500,7 +500,7 @@ async function viewItem(main, id) {
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, status: u.status, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
@@ -546,13 +546,17 @@ async function viewItem(main, id) {
       onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addSerial(e.target); } } });
     serialBox.replaceChildren(h('h2', {}, form.rows.length ? `Serial numbers (${form.rows.length} unit${form.rows.length === 1 ? '' : 's'})` : 'Serial numbers'),
       form.rows.length ? '' : h('p', { class: 'muted' }, 'Add a serial number for each unit. Each one gets its own asset tag. With none, the item is saved as 1 unit.'),
-      h('div', { class: 'unit-rows' }, form.rows.map((r, n) => h('div', { class: 'unit-row' },
-        r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'New tag when saved'),
-        h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } }),
-        r.sold ? h('span', { class: 'badge st-sold' }, 'sold') : null,
-        r.id ? h('a', { class: 'btn small', href: '#/labels/u' + r.id, 'aria-label': 'Print label for ' + r.tag, title: 'Print this unit\'s label' }, icon('printer')) : null,
-        !r.sold && form.rows.length > 1 ? h('button', { type: 'button', class: 'small', 'aria-label': 'Remove unit ' + (n + 1), title: 'Remove this unit',
-          onclick: () => { form.rows.splice(n, 1); S.dirty = true; renderUnits(); } }, icon('x')) : null))),
+      form.rows.length ? h('div', { class: 'unit-wrap' }, h('table', { class: 'unit-table' },
+        h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Asset tag'), h('th', {}, 'Serial number'), h('th', {}, 'Status'), h('th', {}))),
+        h('tbody', {}, form.rows.map((r, n) => h('tr', {},
+          h('td', { class: 'muted' }, String(n + 1)),
+          h('td', {}, r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'Assigned on save')),
+          h('td', {}, h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } })),
+          h('td', {}, r.id ? h('span', { class: 'badge st-' + r.status }, r.status) : h('span', { class: 'badge' }, 'new')),
+          h('td', { class: 'right nowrap' },
+            r.id ? h('a', { class: 'btn small', href: '#/labels/u' + r.id, 'aria-label': 'Print label for ' + r.tag, title: 'Print this unit\'s label' }, icon('printer')) : null,
+            !r.sold && form.rows.length > 1 ? h('button', { type: 'button', class: 'small', 'aria-label': 'Remove unit ' + (n + 1), title: 'Remove this unit',
+              onclick: () => { form.rows.splice(n, 1); S.dirty = true; renderUnits(); } }, icon('x')) : null)))))) : '',
       h('div', { class: 'unit-row add-serial' }, adder, h('button', { type: 'button', onclick: () => addSerial(adder) }, icon('plus'), 'Add serial')));
   }
   function syncUnits() {                                               // after the category changes
