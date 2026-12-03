@@ -372,6 +372,9 @@ async function viewInventory(main) {
   const unitsShown = (i) => i.units.filter((u) => F.status === 'all' || (F.status === 'active' ? ['acquired', 'ready', 'listed'].includes(u.status) : u.status === F.status));
 
   const many = (i) => i.units.length > 1;
+  const tracked = (i) => { const c = S.meta.categories.find((x) => x.id === i.category_id); return !!(c && c.track_units); };
+  /* Qty: tracked items count the units matching the filter; plain-quantity items show what is left (or the total for sold/removed views) */
+  const qtyShown = (i) => tracked(i) ? (unitsShown(i).length || i.units.length) : (['active', 'all'].includes(F.status) ? i.remaining : i.quantity);
   /* a child row: one unit of an item, with its own tag, serial and status */
   const unitRow = (i, u) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
     h('td', { class: 'gap', colspan: '2' }),
@@ -436,7 +439,7 @@ async function viewInventory(main) {
           i.location ? [' · ', icon('pin'), ' ' + i.location] : null)),
       h('td', { class: 'cat' }, i.category),
       h('td', { class: 'st' }, ['active', 'all'].includes(F.status) ? h('span', { class: 'badge st-' + i.status }, i.status) : h('span', { class: 'badge st-' + F.status }, F.status)),
-      h('td', { class: 'qty right' }, unitsShown(i).length || i.units.length),    // units matching the filter: sell one and it drops out of "In stock"
+      h('td', { class: 'qty right' }, qtyShown(i)),
       h('td', { class: 'cost right' }, money(i.cost)),
       h('td', { class: 'ask right' }, priceCell(i)),
       h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? '')), ...(many(i) && OPEN.has(i.id) ? (unitsShown(i).length ? unitsShown(i) : i.units).map((u) => unitRow(i, u)) : [])]));
@@ -465,11 +468,11 @@ async function viewItem(main, id) {
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    serials: item.units.map((u) => u.serial), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
-    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serials: [''], location: '',
+    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, rows: [{ id: null, serial: '' }], location: '',
     date_acquired: today(), notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
@@ -482,7 +485,7 @@ async function viewItem(main, id) {
 
   const catSelect = h('select', { value: form.category_id, onchange: (e) => {
     form.category_id = Number(e.target.value); try { localStorage.setItem('lastCategory', form.category_id); } catch (err) { /* ignore */ }
-    renderSpecs();
+    renderSpecs(); syncUnits();
   } }, S.meta.categories.map((c) => h('option', { value: c.id }, c.name)));
 
   const statusSelect = soldOut
@@ -490,25 +493,42 @@ async function viewItem(main, id) {
     : h('select', { value: form.status, onchange: (e) => { form.status = e.target.value; } },
       S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
 
-  /* --- one row per unit: its own asset tag and serial. Existing units keep their tag; extra rows get a tag when saved --- */
+  /* --- serials. Laptops/computers (category "track each unit"): every serial is a unit with its own asset tag, and the quantity
+         is just how many serials there are. Other categories: a plain Quantity and one optional serial. --- */
+  const isTracked = () => !!(cat() && cat().track_units);
   const serialBox = h('div', { class: 'f wide' });
-  const renderSerials = () => {
-    const count = Math.min(Math.max(Math.floor(Number(form.quantity)) || 1, 1), 500);
-    while (form.serials.length < count) form.serials.push('');
-    const rowsEl = [];
-    for (let n = 0; n < count; n++) {
-      const unit = item && item.units[n];
-      rowsEl.push(h('div', { class: 'unit-row' },
-        unit ? h('span', { class: 'tag' }, unit.asset_tag) : h('span', { class: 'muted' }, 'New tag when saved'),
-        h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number',
-          value: form.serials[n], oninput: (e) => { form.serials[n] = e.target.value; } }),
-        unit && unit.sold ? h('span', { class: 'badge st-sold' }, 'sold') : null,
-        unit ? h('a', { class: 'btn small', href: '#/labels/u' + unit.id, 'aria-label': 'Print label for ' + unit.asset_tag, title: 'Print this unit\'s label' }, icon('printer')) : null));
-    }
-    serialBox.replaceChildren('Units: asset tag and serial number', h('div', { class: 'unit-rows' }, rowsEl));
+  const addSerial = (input) => {
+    const value = input.value.trim();
+    if (!value) { input.focus(); return; }
+    const blank = form.rows.find((r) => !r.id && !r.serial);          // fill an empty new row first, so the starting blank row is not left over
+    if (blank) blank.serial = value; else form.rows.push({ id: null, serial: value });
+    S.dirty = true; renderUnits(); serialBox.querySelector('.add-serial input').focus();
   };
-  renderSerials();
+  function renderUnits() {
+    if (!isTracked()) {                                                // plain quantity: one optional serial
+      const row = form.rows[0];
+      serialBox.replaceChildren('Serial number (optional)', h('input', { type: 'text', maxlength: '300', value: row.serial, oninput: (e) => { row.serial = e.target.value; } }));
+      return;
+    }
+    const adder = h('input', { type: 'text', maxlength: '300', placeholder: 'Type or scan a serial number, then press Enter',
+      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addSerial(e.target); } } });
+    serialBox.replaceChildren(`Serial numbers: ${form.rows.length} unit${form.rows.length === 1 ? '' : 's'}`,
+      h('div', { class: 'unit-rows' }, form.rows.map((r, n) => h('div', { class: 'unit-row' },
+        r.id ? h('span', { class: 'tag' }, r.tag) : h('span', { class: 'muted' }, 'New tag when saved'),
+        h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } }),
+        r.sold ? h('span', { class: 'badge st-sold' }, 'sold') : null,
+        r.id ? h('a', { class: 'btn small', href: '#/labels/u' + r.id, 'aria-label': 'Print label for ' + r.tag, title: 'Print this unit\'s label' }, icon('printer')) : null,
+        !r.sold && form.rows.length > 1 ? h('button', { type: 'button', class: 'small', 'aria-label': 'Remove unit ' + (n + 1), title: 'Remove this unit',
+          onclick: () => { form.rows.splice(n, 1); S.dirty = true; renderUnits(); } }, icon('x')) : null))),
+      h('div', { class: 'unit-row add-serial' }, adder, h('button', { type: 'button', onclick: () => addSerial(adder) }, icon('plus'), 'Add serial')));
+  }
+  function syncUnits() {                                               // after the category changes
+    if (isTracked()) { while (form.rows.length < (Number(form.quantity) || 1) && form.rows.length < 500) form.rows.push({ id: null, serial: '' }); }
+    qtyField.hidden = isTracked();
+    renderUnits();
+  }
 
+  const qtyField = field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1 }));
   const condList = conditionList();
   const details = h('div', { class: 'card' }, h('h2', {}, 'Details'),
     h('div', { class: 'grid' },
@@ -517,7 +537,7 @@ async function viewItem(main, id) {
       field('Category', catSelect),
       field('Status', statusSelect),
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
-      field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1, oninput: (e) => { form.quantity = e.target.value; renderSerials(); } })),
+      qtyField,
       field('Cost paid (each)', bind('cost', 'number', { step: 'any', min: 0 })),
       field('Asking price (each)', bind('asking_price', 'number', { step: 'any', min: 0 })),
       field('Lowest offer (each)', bind('min_offer', 'number', { step: 'any', min: 0 })),
@@ -525,6 +545,8 @@ async function viewItem(main, id) {
       field('Location / shelf', bind('location')),
       field('Date acquired', bind('date_acquired', 'date')),
       h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
+
+  syncUnits();
 
   /* --- category specific fields, rebuilt when the category changes --- */
   const specsBox = h('div', { class: 'card' });
@@ -596,12 +618,9 @@ async function viewItem(main, id) {
     saving = true;
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
-      const qty = Math.max(Math.floor(Number(form.quantity)) || 1, 1);
-      delete body.serials;
-      if (item) {                                           // existing units by id, then serials for units about to be created
-        body.units = item.units.map((u, n) => ({ id: u.id, serial: form.serials[n] || '' }));
-        for (let n = item.units.length; n < qty; n++) body.units.push({ serial: form.serials[n] || '' });
-      } else body.serial = form.serials.slice(0, qty).join('\n');
+      delete body.rows;
+      if (isTracked()) { body.quantity = form.rows.length; body.units = form.rows.map((r) => ({ id: r.id, serial: r.serial })); }   // each serial = a unit
+      else body.units = [{ id: form.rows[0].id, serial: form.rows[0].serial }];
       if (soldOut) delete body.status;                      // sold/shipped follow the sales
       if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
       const created = await api('POST', '/api/items', body);

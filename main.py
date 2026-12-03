@@ -310,7 +310,7 @@ def create_category(body: sc.CategoryCreate):
         if one(conn, "SELECT id FROM categories WHERE name=?", (body.name,)):
             raise HTTPException(409, "Category already exists")
         last = conn.execute("SELECT COALESCE(MAX(sort), -1) FROM categories").fetchone()[0]
-        cur = conn.execute("INSERT INTO categories (name, sort) VALUES (?,?)", (body.name, last + 1))
+        cur = conn.execute("INSERT INTO categories (name, sort, track_units) VALUES (?,?,?)", (body.name, last + 1, 1 if body.track_units else 0))
         if body.copy_from:                    # start from another category's fields
             need(conn, "SELECT id FROM categories WHERE id=?", (body.copy_from,), "Category to copy")
             conn.execute("INSERT INTO category_fields (category_id, field_id, in_title, sort) "
@@ -320,12 +320,17 @@ def create_category(body: sc.CategoryCreate):
 
 
 @app.patch("/api/categories/{cat_id}")
-def update_category(cat_id: int, body: sc.NameIn):
+def update_category(cat_id: int, body: sc.CategoryUpdate):
     with db.session() as conn:
         need(conn, "SELECT id FROM categories WHERE id=?", (cat_id,), "Category")
-        if one(conn, "SELECT id FROM categories WHERE name=? AND id<>?", (body.name, cat_id)):
-            raise HTTPException(409, "Category already exists")
-        conn.execute("UPDATE categories SET name=? WHERE id=?", (body.name, cat_id))
+        if body.name is not None:
+            if one(conn, "SELECT id FROM categories WHERE name=? AND id<>?", (body.name, cat_id)):
+                raise HTTPException(409, "Category already exists")
+            conn.execute("UPDATE categories SET name=? WHERE id=?", (body.name, cat_id))
+        if body.track_units is not None:
+            conn.execute("UPDATE categories SET track_units=? WHERE id=?", (1 if body.track_units else 0, cat_id))
+            for item in rows(conn, "SELECT id FROM items WHERE category_id=?", (cat_id,)):   # units follow the new setting
+                sync_units(conn, item["id"])
         return {"ok": True}
 
 
@@ -614,13 +619,20 @@ def serial_lines(text):
 
 def sync_units(conn, item_id, new_serials=(), first_tag=None):
     """Keep the item's units in step with its quantity and sales (call after any change to either):
+    (Only categories with track_units get one unit per piece; others keep a single unit.)
     1. a sale that now covers fewer units lets its highest units go back to stock,
     2. missing units are added (new tag each; new_serials fill them in order; first_tag is for the very first one),
     3. each sale takes the lowest free units it still needs,
     4. extra units that are not sold are removed (highest first). Tags are never reused."""
-    quantity = one(conn, "SELECT quantity FROM items WHERE id=?", (item_id,))["quantity"]
+    item = one(conn, "SELECT i.quantity, c.track_units FROM items i JOIN categories c ON c.id=i.category_id WHERE i.id=?", (item_id,))
+    tracked = bool(item["track_units"])
+    quantity = item["quantity"] if tracked else 1          # untracked (RAM, NICs): one unit / one tag, however many pieces
     units = rows(conn, "SELECT * FROM units WHERE item_id=? ORDER BY id", (item_id,))
-    sales = rows(conn, "SELECT id, quantity FROM sales WHERE item_id=? ORDER BY id", (item_id,))
+    sales = rows(conn, "SELECT id, quantity FROM sales WHERE item_id=? ORDER BY id", (item_id,)) if tracked else []
+    if not tracked:                                        # sales do not use up units here
+        conn.execute("UPDATE units SET sale_id=NULL WHERE item_id=?", (item_id,))
+        for u in units:
+            u["sale_id"] = None
     for sale in sales:
         mine = [u for u in units if u["sale_id"] == sale["id"]]
         for u in mine[sale["quantity"]:]:
@@ -648,7 +660,12 @@ def insert_item(conn, body: sc.ItemCreate):
     """Validate and insert one new item; returns its id. Shared by the item form and the CSV import."""
     if body.status not in db.MANUAL_STATUSES:
         raise HTTPException(400, "New items can only be Acquired, Ready, Listed or Removed. Sold is set by recording a sale.")
-    v = build_item(conn, body.model_dump())
+    data = body.model_dump()
+    lines = [(u.serial or "") for u in body.units] if body.units else (serial_lines(body.serial) if body.serial else [])
+    tracked = one(conn, "SELECT track_units FROM categories WHERE id=?", (body.category_id,))
+    if tracked and tracked["track_units"] and lines:       # laptops: the serials you list ARE the quantity
+        data["quantity"] = len(lines)
+    v = build_item(conn, data)
     if body.asset_tag:                                     # a tag that came with the data (CSV import): keep it if it is free
         if one(conn, "SELECT id FROM units WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)) or \
                 one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)):
@@ -660,7 +677,7 @@ def insert_item(conn, body: sc.ItemCreate):
     touch_options(conn, v["specs"], v["condition_id"])
     v["specs"] = json.dumps(v["specs"])
     cur = conn.execute(f"INSERT INTO items ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", list(v.values()))
-    sync_units(conn, cur.lastrowid, serial_lines(body.serial), first_tag=v["asset_tag"])   # one unit per quantity, each with its own tag
+    sync_units(conn, cur.lastrowid, lines, first_tag=v["asset_tag"])   # one unit per quantity, each with its own tag
     return cur.lastrowid
 
 
@@ -678,6 +695,14 @@ def update_item(item_id: int, body: sc.ItemUpdate):
         for key in ("title", "category_id", "quantity", "status"):     # these can't be cleared
             if key in data and data[key] is None:
                 data.pop(key)
+        cat = one(conn, "SELECT track_units FROM categories WHERE id=?", (data.get("category_id") or existing["category_id"],))
+        if cat and cat["track_units"] and body.units is not None:
+            # laptops: the units list is the truth. Units left out are removed (sold ones stay), new entries are new units
+            have = {u["id"]: u for u in rows(conn, "SELECT id, sale_id FROM units WHERE item_id=?", (item_id,))}
+            kept = {u.id for u in body.units if u.id in have} | {i for i, u in have.items() if u["sale_id"]}
+            for uid in set(have) - kept:
+                conn.execute("DELETE FROM units WHERE id=?", (uid,))
+            data["quantity"] = max(len(kept) + sum(1 for u in body.units if u.id is None), 1)
         units = sold_units(conn, item_id)
         quantity = data.get("quantity", existing["quantity"])
         if quantity < units:

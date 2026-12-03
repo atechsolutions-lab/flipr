@@ -25,6 +25,12 @@ class Base(BaseModel):
 
 
 # ---------------------------------------------------------------- items
+class UnitIn(Base):
+    """A unit's serial inside an item PATCH. No id = a serial for a unit that is about to be created (quantity went up)."""
+    id: Optional[int] = None
+    serial: ShortText = None
+
+
 class ItemCreate(Base):
     title: str = Field(min_length=1, max_length=200)
     asset_tag: Annotated[Optional[Annotated[str, Field(max_length=40, pattern=r"^\S+$")]], BeforeValidator(_blank)] = None   # blank = generate one
@@ -35,17 +41,12 @@ class ItemCreate(Base):
     asking_price: Money = None
     min_offer: Money = None
     quantity: int = Field(default=1, ge=1, le=100_000)
-    serial: LongText = None
+    serial: LongText = None                 # one serial per line (CSV import, simple clients); the form sends `units` instead
+    units: Optional[list[UnitIn]] = None
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None
     specs: dict[str, Any] = {}
-
-
-class UnitIn(Base):
-    """A unit's serial inside an item PATCH. No id = a serial for a unit that is about to be created (quantity went up)."""
-    id: Optional[int] = None
-    serial: ShortText = None
 
 
 class ItemUpdate(Base):
@@ -138,9 +139,15 @@ class ReorderIn(Base):
     ids: list[int]
 
 
+class CategoryUpdate(Base):
+    name: Optional[Name] = None
+    track_units: Optional[bool] = None
+
+
 class CategoryCreate(Base):
     name: Name
     copy_from: Optional[int] = None
+    track_units: bool = False
 
 
 class FieldCreate(Base):

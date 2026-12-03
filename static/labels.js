@@ -7,6 +7,7 @@ const LABEL_SIZES = {
   sheet30: { name: 'Sheet of 30 labels (Avery 5160 / 2.625 x 1 in)', page: 'letter', perPage: 30 },
   plain8: { name: 'Plain paper, 8 per page (cut out, 4 x 2.5 in)', page: 'letter', perPage: 8 },
   thermal: { name: 'Label printer (2.25 x 1.25 in)', page: '2.25in 1.25in', perPage: 1 },
+  wide: { name: 'Label printer (4 x 1 in)', page: '4in 1in', perPage: 1 },
   large: { name: 'Large label (4 x 6 in)', page: '4in 6in', perPage: 1 },
 };
 const labelOpts = { size: 'sheet30', copies: 1, skip: 0, title: true };   // remembered while the app stays open

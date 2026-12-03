@@ -251,6 +251,9 @@ function categoriesTab(body) {
         } }, 'Rename'),
         h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete category "${cur.name}"?`, 'Delete category?'))) return;
           const r = await guard(() => api('DELETE', `/api/categories/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
+      h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!cur.track_units,
+        onchange: (e) => guard(async () => { await api('PATCH', `/api/categories/${cur.id}`, { track_units: e.target.checked }); await loadMeta(); toast('Saved'); route(); }) }),
+        'Track each unit (laptops, computers): list serial numbers, each one is a unit with its own asset tag. Off = just a quantity (RAM, cables).'),
       h('p', { class: 'muted' }, 'These fields appear on the item form for this category, in this order. Tick “In title” for the ones the Auto button should put in the item title.'),
       fields.length ? '' : emptyState('No fields yet. Add the first one below.'),
       fields.map((f, n) => {

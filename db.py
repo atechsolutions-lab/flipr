@@ -15,7 +15,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS list_options (
 CREATE TABLE IF NOT EXISTS categories (
     id   INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    sort INTEGER NOT NULL DEFAULT 0
+    sort INTEGER NOT NULL DEFAULT 0,
+    track_units INTEGER NOT NULL DEFAULT 0    -- 1 = every unit has its own serial + asset tag (laptops); 0 = just a quantity (RAM)
 );
 
 -- App-wide preferences (Settings > General). One row per key, value is JSON. Missing key = built-in default (see main.py).
@@ -284,6 +285,8 @@ def init_db():
                 migrate_v5_to_v6(raw)
             if version < 7:
                 migrate_v6_to_v7(raw)
+            if version < 8:
+                migrate_v7_to_v8(raw)
     finally:
         raw.close()
 
@@ -472,6 +475,27 @@ def migrate_v6_to_v7(conn):
     conn.commit()
 
 
+TRACKED_CATEGORIES = ("Laptop", "Desktop / Mini PC")     # categories where each unit has a serial + tag by default
+
+
+def migrate_v7_to_v8(conn):
+    """v8: categories get `track_units`. Laptops and desktops track each unit; everything else is a plain quantity,
+    so those items keep ONE unit (one tag) however many pieces they have. Extra units from v7 are removed."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(categories)")]
+    if "track_units" not in cols:
+        conn.execute("ALTER TABLE categories ADD COLUMN track_units INTEGER NOT NULL DEFAULT 0")
+    marks = ",".join("?" * len(TRACKED_CATEGORIES))
+    conn.execute(f"UPDATE categories SET track_units = 1 WHERE name IN ({marks}) COLLATE NOCASE", TRACKED_CATEGORIES)
+    conn.execute("""UPDATE units SET sale_id = NULL WHERE item_id IN
+                    (SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.track_units = 0)""")
+    conn.execute("""DELETE FROM units WHERE item_id IN (SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.track_units = 0)
+                    AND id NOT IN (SELECT MIN(id) FROM units GROUP BY item_id)""")
+    conn.execute("""UPDATE items SET asset_tag = (SELECT asset_tag FROM units WHERE item_id = items.id ORDER BY id LIMIT 1)
+                    WHERE EXISTS (SELECT 1 FROM units WHERE item_id = items.id)""")
+    conn.execute("PRAGMA user_version = 8")
+    conn.commit()
+
+
 def seed(conn):
     for name, pct, fixed_cents in PLATFORMS:
         conn.execute("INSERT INTO platforms (name, fee_pct, fee_fixed_cents) VALUES (?,?,?)", (name, pct, fixed_cents))
@@ -483,7 +507,8 @@ def seed(conn):
             conn.execute("INSERT INTO list_options (list_id, value, sort) VALUES (?,?,?)", (cur.lastrowid, value, n))
     field_ids = {}
     for cat_sort, (cat, fields) in enumerate(CATEGORIES.items()):
-        cat_id = conn.execute("INSERT INTO categories (name, sort) VALUES (?,?)", (cat, cat_sort)).lastrowid
+        cat_id = conn.execute("INSERT INTO categories (name, sort, track_units) VALUES (?,?,?)",
+                              (cat, cat_sort, 1 if cat in TRACKED_CATEGORIES else 0)).lastrowid
         for n, (label, ftype, list_name, in_title) in enumerate(fields):
             if label not in field_ids:
                 field_ids[label] = conn.execute("INSERT INTO fields (key, label, type, list_id) VALUES (?,?,?,?)",

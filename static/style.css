@@ -249,6 +249,7 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
   grid-auto-rows: 2.5in; align-content: start; --qr: 1.9in; --tag-fs: 20pt; --title-fs: 11pt; --pad: .15in; }
 .lp-plain8 .label { border: 1px dashed #999; }                     /* cut lines */
 .lp-thermal { width: 2.25in; height: 1.25in; --qr: 1in; --tag-fs: 10pt; --title-fs: 6.5pt; --pad: .08in; }
+.lp-wide { width: 4in; height: 1in; --qr: .84in; --tag-fs: 16pt; --title-fs: 8pt; --pad: .08in; }
 .lp-large { width: 4in; height: 6in; --qr: 3.2in; --tag-fs: 30pt; --title-fs: 14pt; --pad: .2in; }
 .lp-large .label { flex-direction: column; justify-content: center; text-align: center; }
 .lp-large .label-text { flex: none; }
@@ -266,3 +267,4 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 .unit-row { display: flex; align-items: center; gap: var(--s-2); }
 .unit-row .tag, .unit-row .muted { flex: 0 0 9.5rem; }
 .unit-row input { flex: 1; min-width: 0; }
+.unit-row.add-serial input { flex: 1; }

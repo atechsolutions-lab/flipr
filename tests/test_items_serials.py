@@ -77,3 +77,52 @@ def test_unit_status_follows_sale_and_shipping(client, make_item):
     sale = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 50, "shipped": True}).json()
     sale = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 50}).json()
     assert [u["status"] for u in sale["units"]] == ["shipped", "sold", "listed"]
+
+
+def _category(client, name, track):
+    return client.post("/api/categories", json={"name": name, "track_units": track}).json()["id"]
+
+
+def test_tracked_category_serials_set_the_quantity(client, laptop):
+    r = client.post("/api/items", json={"title": "Fleet", "category_id": laptop["id"], "serial": "A\nB\nC"}).json()
+    assert r["quantity"] == 3 and [u["serial"] for u in r["units"]] == ["A", "B", "C"]
+    # drop the middle serial: quantity follows, the right unit goes
+    b = r["units"][1]["id"]
+    kept = [{"id": u["id"], "serial": u["serial"]} for u in r["units"] if u["id"] != b]
+    r2 = client.patch(f"/api/items/{r['id']}", json={"units": kept + [{"serial": "D"}]}).json()
+    assert r2["quantity"] == 3 and [u["serial"] for u in r2["units"]] == ["A", "C", "D"]
+
+
+def test_untracked_category_is_just_a_quantity(client):
+    cat = _category(client, "Bulk RAM test", False)
+    r = client.post("/api/items", json={"title": "DDR4", "category_id": cat, "quantity": 50}).json()
+    assert r["quantity"] == 50 and len(r["units"]) == 1
+    sold = client.post(f"/api/items/{r['id']}/sales", json={"quantity": 10, "sold_price": 100}).json()
+    assert sold["remaining"] == 40 and len(sold["units"]) == 1 and not sold["units"][0]["sold"]
+    more = client.patch(f"/api/items/{r['id']}", json={"quantity": 60}).json()
+    assert len(more["units"]) == 1
+
+
+def test_switching_a_category_to_tracked_and_back(client):
+    cat = _category(client, "Switch test", False)
+    r = client.post("/api/items", json={"title": "Thing", "category_id": cat, "quantity": 3}).json()
+    assert len(r["units"]) == 1
+    client.patch(f"/api/categories/{cat}", json={"track_units": True})
+    assert len(client.get(f"/api/items/{r['id']}").json()["units"]) == 3
+    client.patch(f"/api/categories/{cat}", json={"track_units": False})
+    assert len(client.get(f"/api/items/{r['id']}").json()["units"]) == 1
+
+
+def test_migration_v7_to_v8_collapses_untracked_units():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, sort INTEGER);
+        CREATE TABLE items (id INTEGER PRIMARY KEY, category_id INTEGER, asset_tag TEXT);
+        CREATE TABLE units (id INTEGER PRIMARY KEY, item_id INTEGER, asset_tag TEXT, serial TEXT, sale_id INTEGER);
+        INSERT INTO categories VALUES (1, 'Laptop', 0), (2, 'RAM', 1);
+        INSERT INTO items VALUES (1, 1, 'FL-000001'), (2, 2, 'FL-000004');
+        INSERT INTO units VALUES (1,1,'FL-000001',NULL,NULL),(2,1,'FL-000002',NULL,NULL),(3,2,'FL-000004',NULL,7),(4,2,'FL-000005',NULL,NULL);
+    """)
+    db.migrate_v7_to_v8(conn)
+    assert conn.execute("SELECT name, track_units FROM categories ORDER BY id").fetchall() == [("Laptop", 1), ("RAM", 0)]
+    assert conn.execute("SELECT item_id, asset_tag, sale_id FROM units ORDER BY id").fetchall() == [(1, "FL-000001", None), (1, "FL-000002", None), (2, "FL-000004", None)]
