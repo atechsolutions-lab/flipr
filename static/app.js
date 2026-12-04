@@ -89,24 +89,12 @@ function icon(name, cls) {
 }
 document.querySelectorAll('[data-icon]').forEach((el) => el.replaceWith(icon(el.dataset.icon)));   // icons in index.html
 
-/* Theme button in the sidebar: System -> Dark -> Light -> System. Saved in this browser; index.html applies it before the page paints. */
-(function themeToggle() {
-  const btn = document.getElementById('theme');
-  const ORDER = ['system', 'dark', 'light'];
-  const get = () => { try { const t = localStorage.getItem('theme'); return t === 'dark' || t === 'light' ? t : 'system'; } catch (e) { return 'system'; } };
-  const show = () => {
-    const t = get();
-    btn.replaceChildren(icon(t === 'light' ? 'sun' : 'moon'), h('span', {}, 'Theme: ' + cap(t)));
-    btn.setAttribute('aria-label', 'Theme: ' + t + '. Click to change.');
-  };
-  btn.addEventListener('click', () => {
-    const next = ORDER[(ORDER.indexOf(get()) + 1) % ORDER.length];
-    try { next === 'system' ? localStorage.removeItem('theme') : localStorage.setItem('theme', next); } catch (e) { /* ignore */ }
-    if (next === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = next;
-    show();
-  });
-  show();
-})();
+/* Theme choice (Settings > General): System / Dark / Light, saved in this browser; index.html applies it before the page paints. */
+const themeNow = () => { try { const t = localStorage.getItem('theme'); return t === 'dark' || t === 'light' ? t : 'system'; } catch (e) { return 'system'; } };
+function setTheme(t) {
+  try { t === 'system' ? localStorage.removeItem('theme') : localStorage.setItem('theme', t); } catch (e) { /* no storage: lasts until reload */ }
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+}
 
 /* ---------- shared page pieces: use these instead of hand-building the same markup ---------- */
 const field = (label, control, cls) => h('label', { class: 'f ' + (cls || '') }, label, control);   // small label above a control

@@ -38,6 +38,8 @@ function generalTab(body) {
     S.meta.platforms.filter((p) => !p.archived).map((p) => h('option', { value: p.id, selected: p.id === cur.default_platform_id }, p.name)));
   const currency = h('select', { onchange: (e) => save({ currency: e.target.value }, () => { e.target.value = S.meta.settings.currency; }) },
     Object.keys(CURRENCY_LOCALES).map((c) => h('option', { value: c, selected: c === cur.currency }, c)));
+  const theme = h('select', { onchange: (e) => setTheme(e.target.value) },
+    [['system', 'Follow the system'], ['dark', 'Dark'], ['light', 'Light']].map(([v, label]) => h('option', { value: v, selected: v === themeNow() }, label)));
   const stale = h('input', { type: 'number', min: '1', max: '3650', step: '1', value: cur.stale_days,
     onchange: (e) => save({ stale_days: e.target.value }, () => { e.target.value = S.meta.settings.stale_days; }) });
   const address = h('input', { type: 'url', placeholder: 'https://flipr.example.com (leave empty to use the address in your browser)', value: cur.public_url,
@@ -48,6 +50,7 @@ function generalTab(body) {
       h('label', { class: 'f' }, 'Status for new items', status),
       h('label', { class: 'f' }, 'Platform for new listings and sales', platform),
       h('label', { class: 'f' }, 'Currency', currency),
+      h('label', { class: 'f' }, 'Theme (this browser only)', theme),
       h('label', { class: 'f' }, 'Flag as stale after (days in stock)', stale),
       h('label', { class: 'f wide' }, 'Address printed in QR codes', address),
       h('p', { class: 'muted wide' }, 'Labels link to this address. Use the one your phone can reach (for example your home-network or public address), not localhost.'))));
