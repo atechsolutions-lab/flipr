@@ -6,6 +6,8 @@ Changes that touch the database add a migration (see `db.py`), so upgrading keep
 
 ## 1.3.0
 ### Added
+- "Take photo" button next to "Add photos": on a phone it opens the camera app and uploads the picture straight away (one picture per tap).
+- Photos upload one at a time (one request each), so choosing several phone photos no longer fails with "content too large" behind a proxy with a small body limit; a photo the server still refuses is named in the error.
 - App icon (browser tab, home-screen shortcut) is now the sidebar box logo (blue box on white) instead of an "F".
 - Per-category setting "Track each unit" (Settings → Catalog → Categories; on for Laptop and Desktop / Mini PC). Tracked: no Quantity box, you add serial numbers and each one is a unit with its own asset tag, so the quantity follows automatically. Not tracked (RAM, NICs, cables): a plain Quantity, a single asset tag and one optional serial, no child items. Schema v8.
 - Units: an item with quantity 3 now has 3 units, each with its own asset tag (`FL-000042`), serial number and QR label. Specs, price and photos stay shared on the item.

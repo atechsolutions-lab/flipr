@@ -56,3 +56,12 @@ def test_label_sizes_have_matching_css():
     css = read("style.css")
     for key in re.findall(r"^\s+(\w+): \{ name:", read("labels.js"), flags=re.M):
         assert f".lp-{key}" in css, f"labels.js size '{key}' has no .lp-{key} rule in style.css"
+
+
+def test_photos_upload_one_request_per_file():
+    # a proxy size cap ("content too large") must not block a batch: each photo goes in its own request
+    js = read("app.js")
+    body = js[js.index("async function uploadPhotos"):]
+    body = body[:body.index("\n}\n")]
+    assert "for (const f of files)" in body and "fd.append('files', f)" in body
+    assert "files.forEach" not in body

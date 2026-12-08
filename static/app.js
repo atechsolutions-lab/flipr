@@ -652,6 +652,8 @@ async function viewItem(main, id) {
   /* --- photos (saved immediately, so they don't count as unsaved changes) --- */
   const photosBox = h('div', { class: 'card' });
   const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { addFiles([...e.target.files]); e.target.value = ''; } });
+  // capture opens the phone's camera app directly (one picture per tap); on a desktop it behaves like a normal file picker
+  const cameraInput = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: (e) => { addFiles([...e.target.files]); e.target.value = ''; } });
   async function addFiles(files) {
     files = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
     if (!files.length) return;
@@ -679,8 +681,10 @@ async function viewItem(main, id) {
     }
     const drop = h('div', { class: 'drop', ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
       ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files]); } },
-      h('button', { type: 'button', onclick: () => fileInput.click() }, icon('camera'), 'Add photos'), h('div', { class: 'sub' }, 'or drag & drop here · first photo is the cover (use the star to change it; drag to reorder on desktop)'));
-    photosBox.append(h('h2', {}, 'Photos'), grid.children.length ? grid : '', drop, fileInput);
+      h('div', { class: 'row-actions' },
+        h('button', { type: 'button', onclick: () => cameraInput.click() }, icon('camera'), 'Take photo'),
+        h('button', { type: 'button', onclick: () => fileInput.click() }, icon('upload'), 'Add photos')), h('div', { class: 'sub' }, 'or drag & drop here · first photo is the cover (use the star to change it; drag to reorder on desktop)'));
+    photosBox.append(h('h2', {}, 'Photos'), grid.children.length ? grid : '', drop, fileInput, cameraInput);
   }
   renderPhotos();
 
@@ -734,11 +738,16 @@ async function viewItem(main, id) {
   main.append(header, h('div', { class: 'cols' }, left, right), actions);
 }
 
+/* One request per photo: a reverse proxy often caps the size of a single request (nginx: 1 MB), so a batch of phone photos can be "too large" while each photo alone is fine. */
 async function uploadPhotos(itemId, files) {
-  const fd = new FormData();
-  files.forEach((f) => fd.append('files', f));
-  const res = await fetch(`/api/items/${itemId}/photos`, { method: 'POST', body: fd });
-  if (!res.ok) throw new Error(await errorText(res));
+  const failed = [];
+  for (const f of files) {
+    const fd = new FormData();
+    fd.append('files', f);
+    const res = await fetch(`/api/items/${itemId}/photos`, { method: 'POST', body: fd });
+    if (!res.ok) failed.push(f.name + ': ' + (res.status === 413 ? 'too large for the server or proxy' : await errorText(res)));
+  }
+  if (failed.length) throw new Error(failed.join('; '));
 }
 
 /* ---------- listings (where the item is for sale) ---------- */

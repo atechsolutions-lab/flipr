@@ -56,6 +56,8 @@ flipr.lan {
     reverse_proxy 127.0.0.1:8000
 }
 ```
+Photos upload one per request, but a proxy can still cap a single photo ("content too large" / HTTP 413). nginx: `client_max_body_size 30m;`. Nginx Proxy Manager: add that line under Advanced. Cloudflare's free plan allows 100 MB.
+
 Some browser features (one-click copy, home-screen install) need HTTPS; Flipr falls back gracefully over plain http.
 
 ## Run without Docker
