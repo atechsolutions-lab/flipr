@@ -1,7 +1,8 @@
 """Database layer: SQLite schema, migration, connection helper and first-run seed data.
 
 Kept deliberately simple and linear: plain sqlite3, no ORM.
-Schema version is stored in PRAGMA user_version:  5 = current (v2 money in cents + many sales per item, v3 shared field library, v4 archivable platforms, v5 settings table, v6 asset tags).
+Schema version is stored in PRAGMA user_version (SCHEMA_VERSION below = current). v2 money in cents + many sales per item, v3 shared field library,
+v4 archivable platforms, v5 settings table, v6 asset tags, v7-v9 units inside items, v10 no more units: one laptop = one item.
 """
 import json
 import os
@@ -15,7 +16,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS categories (
     id   INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     sort INTEGER NOT NULL DEFAULT 0,
-    track_units INTEGER NOT NULL DEFAULT 0    -- 1 = every unit has its own serial + asset tag (laptops); 0 = just a quantity (RAM)
+    track_units INTEGER NOT NULL DEFAULT 0    -- 1 = every piece is its own item, so quantity is always 1 (laptops); 0 = one item with a quantity (RAM)
 );
 
 -- App-wide preferences (Settings > General). One row per key, value is JSON. Missing key = built-in default (see main.py).
@@ -53,17 +54,7 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
--- One row per physical unit of an item: its own asset tag and serial, and which sale (if any) it went out in.
--- An item (quantity 3) keeps the shared details; its 3 units are what you tag, label and sell.
-CREATE TABLE IF NOT EXISTS units (
-    id        INTEGER PRIMARY KEY,
-    item_id   INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-    asset_tag TEXT NOT NULL,
-    serial    TEXT,
-    sale_id   INTEGER REFERENCES sales(id) ON DELETE SET NULL,
-    specs     TEXT NOT NULL DEFAULT '{}'   -- JSON overrides of the item's specs for this one unit (only what differs)
-);
-
+-- Copies of an item can share the same photo files, so a file goes only when no row uses it any more (main.py: remove_photo_files).
 CREATE TABLE IF NOT EXISTS photos (
     id       INTEGER PRIMARY KEY,
     item_id  INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -96,7 +87,7 @@ TABLES = {
             cost_cents      INTEGER,        -- paid, per unit
             asking_cents    INTEGER,        -- per unit
             min_offer_cents INTEGER,        -- per unit
-            quantity        INTEGER NOT NULL DEFAULT 1,   -- units acquired (remaining = quantity - units sold)
+            quantity        INTEGER NOT NULL DEFAULT 1,   -- pieces acquired (remaining = quantity - pieces sold); always 1 when the category has track_units
             serial          TEXT,
             location        TEXT,
             notes           TEXT,
@@ -290,6 +281,8 @@ def init_db():
                 migrate_v7_to_v8(raw)
             if version < 9:
                 migrate_v8_to_v9(raw)
+            if version < 10:
+                migrate_v9_to_v10(raw)
     finally:
         raw.close()
 
@@ -306,8 +299,6 @@ def create_schema(conn):
         conn.execute(ddl.format(t=name))
     # asset tags are unique (ignoring case); items without one yet (NULL) do not clash
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_items_asset_tag ON items(asset_tag COLLATE NOCASE)")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_units_asset_tag ON units(asset_tag COLLATE NOCASE)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_units_item ON units(item_id)")
 
 
 V2_TABLES = ("platforms", "items", "listings", "sales")
@@ -344,7 +335,7 @@ def migrate_v1_to_v2(conn):
             conn.execute(f"DROP TABLE {name}")
         for name in ("platforms", "items", "listings", "sales"):
             conn.execute(f"ALTER TABLE {name}_new RENAME TO {name}")
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version = 2")
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -399,7 +390,7 @@ def migrate_v2_to_v3(conn):
                     conn.execute("UPDATE items SET specs=? WHERE id=?", (json.dumps(new), item["id"]))
         conn.execute("DROP TABLE category_fields")
         conn.execute("ALTER TABLE category_fields_new RENAME TO category_fields")
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version = 3")
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -443,8 +434,7 @@ def migrate_v5_to_v6(conn):
 def next_asset_tag(conn):
     """The next free tag, FL-000001, FL-000002 ... Numbers are never reused, even after an item is deleted."""
     saved = conn.execute("SELECT value FROM settings WHERE key='next_asset_no'").fetchone()
-    top = conn.execute("SELECT MAX(CAST(SUBSTR(t, 4) AS INTEGER)) FROM (SELECT asset_tag AS t FROM items UNION ALL SELECT asset_tag FROM units) "
-                       "WHERE t LIKE 'FL-%'").fetchone()[0] or 0
+    top = conn.execute("SELECT MAX(CAST(SUBSTR(asset_tag, 4) AS INTEGER)) FROM items WHERE asset_tag LIKE 'FL-%'").fetchone()[0] or 0
     number = max(int(json.loads(saved[0])) if saved else 1, top + 1)      # also steps past tags that were typed or imported
     conn.execute("INSERT INTO settings (key, value) VALUES ('next_asset_no', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                  (json.dumps(number + 1),))
@@ -487,7 +477,7 @@ def migrate_v8_to_v9(conn):
     conn.commit()
 
 
-TRACKED_CATEGORIES = ("Laptop", "Desktop / Mini PC")     # categories where each unit has a serial + tag by default
+TRACKED_CATEGORIES = ("Laptop", "Desktop / Mini PC")     # categories where every piece is its own item by default
 
 
 def migrate_v7_to_v8(conn):
@@ -507,6 +497,69 @@ def migrate_v7_to_v8(conn):
                     WHERE EXISTS (SELECT 1 FROM units WHERE item_id = items.id)""")
     conn.execute("PRAGMA user_version = 8")
     conn.commit()
+
+
+def share(total, parts, n):
+    """Part n (0, 1, ...) of an amount in cents split over `parts` pieces. The parts always add up to the total again."""
+    return total // parts + (1 if n < total % parts else 0)
+
+
+def migrate_v9_to_v10(conn):
+    """v10: one laptop = one item. Until now an item could hold several units, each with its own tag, serial and a few own specs.
+    The first unit stays on its item; every other unit becomes an item of its own, with a copy of the shared details, listings and
+    photo rows (the photo files are shared). Tags and serials do not change, so printed labels keep working.
+    A sale of several laptops becomes one sale per laptop; the amounts are split and still add up. Items with a plain quantity stay whole."""
+    conn.isolation_level = None                       # we control the transaction ourselves: all of it, or nothing
+    conn.row_factory = sqlite3.Row
+    get = lambda sql, *args: [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def insert(table, row):
+        row = {k: v for k, v in row.items() if k != "id"}
+        return conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values())).lastrowid
+
+    conn.execute("BEGIN")
+    try:
+        tracked = {c["id"] for c in get("SELECT id FROM categories WHERE track_units = 1")}
+        for item in get("SELECT * FROM items ORDER BY id"):
+            units = get("SELECT * FROM units WHERE item_id = ? ORDER BY id", item["id"])
+            listings, photos = (get(f"SELECT * FROM {t} WHERE item_id = ? ORDER BY id", item["id"]) for t in ("listings", "photos"))
+            sales = {x["id"]: x for x in get("SELECT * FROM sales WHERE item_id = ?", item["id"])}
+            split = item["category_id"] in tracked
+            for n, unit in enumerate(units):
+                specs = {**json.loads(item["specs"] or "{}"), **json.loads(unit["specs"] or "{}")}      # its own values win
+                row = dict(item, asset_tag=unit["asset_tag"], serial=unit["serial"],
+                           specs=json.dumps({k: v for k, v in specs.items() if v is not None}))         # None = blank on this unit
+                sale = sales.get(unit["sale_id"])
+                if split:
+                    row["quantity"] = 1
+                    if sale:
+                        row["status"] = "shipped" if sale["shipped"] else "sold"
+                if n == 0:
+                    item_id = item["id"]
+                    conn.execute(f"UPDATE items SET {', '.join(k + ' = ?' for k in row)} WHERE id = ?", list(row.values()) + [item_id])
+                else:
+                    item_id = insert("items", row)
+                    for x in listings:
+                        insert("listings", dict(x, item_id=item_id))
+                    for x in photos:
+                        insert("photos", dict(x, item_id=item_id))
+                if split and sale:
+                    conn.execute("UPDATE listings SET active = 0 WHERE item_id = ?", (item_id,))
+                    pieces = [u["id"] for u in units if u["sale_id"] == sale["id"]]
+                    nth = pieces.index(unit["id"])
+                    part = dict(sale, item_id=item_id, quantity=1)
+                    for col in ("sold_price_cents", "shipping_charged_cents", "shipping_cost_cents", "fee_fixed_cents", "fee_amount_cents"):
+                        part[col] = share(sale[col], len(pieces), nth)
+                    if nth == 0:                      # the first laptop keeps the original sale row
+                        conn.execute(f"UPDATE sales SET {', '.join(k + ' = ?' for k in part)} WHERE id = ?", list(part.values()) + [sale["id"]])
+                    else:
+                        insert("sales", part)
+        conn.execute("DROP TABLE units")
+        conn.execute("PRAGMA user_version = 10")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def seed(conn):

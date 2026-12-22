@@ -4,6 +4,25 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.0.0
+One laptop is now one entry. Before, an entry could hold several units, with some details on the entry and others on the unit.
+### Changed
+- Laptops and computers: every piece is its own entry, with its own asset tag, serial number, specs, condition, cost, price, photos, listings and sale. The separate unit page is gone. RAM, cables and other parts stay one entry with a quantity.
+- The first start converts your data (schema v10) and keeps the old database as `inventory.db.v9.bak`. Asset tags and serial numbers do not change, so printed labels keep working. A unit's own specs become the specs of its entry. A sale of several laptops becomes one sale per laptop; the amounts are split and add up to the same total.
+- Inventory shows laptops of the same model as one line with a count and price range. Click it to see each laptop, with only what is different (RAM, condition, battery...). Searching opens the lines by itself.
+- Settings: "Track each unit" is now "One entry per piece". Turning it on is refused while an item in that category has a quantity above 1.
+- CSV import: a laptop row with a quantity or several serial numbers becomes that many entries.
+- Recording a laptop sale no longer asks for a quantity or a unit.
+### Added
+- "Add more like this" on an item: type or scan serial numbers and each one becomes a new entry with the same details and photos. A serial number that is already in stock is refused.
+- New laptop: several serial numbers, one per line, make several entries at once.
+- "Change..." for the ticked items in Inventory: status, condition, prices, cost and shelf in one go.
+- An item's page lists the other laptops of the same model.
+### Fixed
+- The page of an existing item no longer runs off the side of a phone screen.
+### Removed
+- API: `units`, `unit_ids` and `/api/units/...` are gone. `serial` and `asset_tag` are plain values of the item. New: `POST /api/items/bulk` and `POST /api/items/{id}/copies`.
+
 ## 1.3.1
 ### Fixed
 - Serial numbers and asset tags can no longer disappear with one click. Turning off "Track each unit", or moving an item to a category without it, is refused while units hold serials or their own specs. If only bare asset tags would go, Flipr asks first.

@@ -256,14 +256,11 @@ function categoriesTab(body) {
           const r = await guard(() => api('DELETE', `/api/categories/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
       h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!cur.track_units,
         onchange: async (e) => {
-          const on = e.target.checked;
-          if (!on && !(await confirmModal(`Stop tracking each unit in ${cur.name}? Every item in it keeps only its first asset tag. The other tags are deleted, and labels already printed for them stop working.`,
-            { title: 'Stop tracking units?', confirmLabel: 'Stop tracking', danger: true }))) { e.target.checked = true; return; }
-          const r = await guard(() => api('PATCH', `/api/categories/${cur.id}`, { track_units: on }));   // refused while units hold serials or own specs
-          if (!r) { e.target.checked = !on; return; }
+          const r = await guard(() => api('PATCH', `/api/categories/${cur.id}`, { track_units: e.target.checked }));   // refused while an item has a quantity above 1
+          if (!r) { e.target.checked = !e.target.checked; return; }
           await loadMeta(); toast('Saved'); route();
         } }),
-        'Track each unit (laptops, computers): list serial numbers, each one is a unit with its own asset tag. Off = just a quantity (RAM, cables).'),
+        'One entry per piece (laptops, computers): each has its own asset tag, serial number, price and specs. Off = one entry with a quantity (RAM, cables).'),
       h('p', { class: 'muted' }, 'These fields appear on the item form for this category, in this order. Tick “In title” for the ones the Auto button should put in the item title.'),
       fields.length ? '' : emptyState('No fields yet. Add the first one below.'),
       fields.map((f, n) => {
@@ -432,7 +429,7 @@ function importCard() {
         result.replaceChildren();
         renderReport(r, result);
         importBtn.disabled = r.imported === 0;
-        importBtn.replaceChildren(icon('download'), `Import ${r.imported} item${r.imported === 1 ? '' : 's'}`);
+        importBtn.replaceChildren(icon('download'), `Import ${r.items_added} item${r.items_added === 1 ? '' : 's'}`);
       } catch (err) { invalidate(); toast(err.message, true); }
       checkBtn.disabled = false;
     };
@@ -441,9 +438,9 @@ function importCard() {
       try {
         const r = await send(false);
         S.meta = null;                                       // new dropdown choices may have been added
-        work.replaceChildren(h('p', { class: 'good' }, `Imported ${r.imported} item${r.imported === 1 ? '' : 's'}. `, h('a', { href: '#/inventory' }, 'Open inventory')));
+        work.replaceChildren(h('p', { class: 'good' }, `Imported ${r.items_added} item${r.items_added === 1 ? '' : 's'}. `, h('a', { href: '#/inventory' }, 'Open inventory')));
         renderReport(Object.assign({}, r, { dry_run: false }), work);
-        toast(`Imported ${r.imported} items`);
+        toast(`Imported ${r.items_added} items`);
       } catch (err) { checkBtn.disabled = false; toast(err.message, true); }
     };
 
@@ -458,7 +455,7 @@ function importCard() {
   function renderReport(r, into) {
     const line = (text, cls) => h('li', { class: cls || '' }, text);
     const list = h('ul', {});
-    list.append(line(`${r.dry_run ? 'Ready to import' : 'Imported'}: ${r.imported} of ${r.total} rows`, r.imported ? 'good' : 'bad'));
+    list.append(line(`${r.dry_run ? 'Ready to import' : 'Imported'}: ${r.imported} of ${r.total} rows${r.items_added > r.imported ? `, as ${r.items_added} items (one per laptop)` : ''}`, r.imported ? 'good' : 'bad'));
     if (r.duplicate_count) list.append(line(`Already in Flipr, skipped: ${r.duplicate_count}`));
     if (r.skipped_sold) list.append(line(`Sold / shipped rows, skipped: ${r.skipped_sold}`));
     if (r.created_options) list.append(line(`New dropdown choices ${r.dry_run ? 'that will be' : ''} added: ${r.created_options}`));

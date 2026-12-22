@@ -97,10 +97,11 @@ def test_dry_run_reports_but_saves_nothing_then_real_run_saves(client, laptop):
 
     real = upload(client, csv_text, mapping, False, laptop["id"]).json()
     assert real["imported"] == 2 and real["error_count"] == 0
-    items = {i["title"]: i for i in client.get("/api/items").json()}
-    a = items["Import A"]
-    assert (a["quantity"], a["cost"], a["asking_price"], a["status"]) == (2, 10.5, 1200.0, "listed")
-    assert items["Import B"]["status"] == "acquired"                                    # blank status -> the default status setting
+    items = client.get("/api/items").json()
+    a = [i for i in items if i["title"] == "Import A"]
+    assert len(a) == 2 and real["items_added"] == 3                                     # laptops: quantity 2 = two entries
+    assert {(i["quantity"], i["cost"], i["asking_price"], i["status"]) for i in a} == {(1, 10.5, 1200.0, "listed")}
+    assert next(i for i in items if i["title"] == "Import B")["status"] == "acquired"                                    # blank status -> the default status setting
 
 
 def test_importing_the_same_file_again_skips_duplicates(client, laptop):
@@ -169,8 +170,8 @@ def test_row_without_category_needs_a_default(client):
     assert r["imported"] == 0 and "no default category" in r["errors"][0]["message"]
 
 
-def test_flipr_own_export_round_trips(client, laptop):
-    client.post("/api/items", json={"title": "Round trip =cmd", "category_id": laptop["id"], "cost": 12, "asking_price": 40, "quantity": 3, "serial": "RT-1"})
+def test_flipr_own_export_round_trips(client, ram):
+    client.post("/api/items", json={"title": "Round trip =cmd", "category_id": ram["id"], "cost": 12, "asking_price": 40, "quantity": 3, "serial": "RT-1"})
     export = client.get("/api/export.csv").content
     p = client.post("/api/import/preview", files={"file": ("e.csv", export, "text/csv")}).json()
     mapping = p["suggested"]
@@ -191,3 +192,23 @@ def test_oversized_file_is_refused(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_IMPORT_BYTES", 10)
     r = client.post("/api/import/preview", files={"file": ("a.csv", b"title\n" + b"x" * 50, "text/csv")})
     assert r.status_code == 413
+
+
+# ---------------------------------------------------------------- one entry per laptop
+def test_a_laptop_row_with_several_serials_becomes_several_entries(client, laptop, ram):
+    csv_text = 'title,category,qty,serial,tag\nFleet import,Laptop,3,"IM-1\nIM-2",ZZ-IMP-1\nDDR4 import,RAM,3,,\n'
+    mapping = ["title", "category", "quantity", "serial", "asset_tag"]
+    r = upload(client, csv_text, mapping, False).json()
+    assert (r["imported"], r["items_added"], r["error_count"]) == (2, 4, 0)
+    items = client.get("/api/items").json()
+    fleet = sorted((i for i in items if i["title"] == "Fleet import"), key=lambda i: i["id"])
+    assert [(i["serial"], i["quantity"]) for i in fleet] == [("IM-1", 1), ("IM-2", 1), ("", 1)]
+    assert fleet[0]["asset_tag"] == "ZZ-IMP-1" and len({i["asset_tag"] for i in fleet}) == 3
+    assert [i["quantity"] for i in items if i["title"] == "DDR4 import"] == [3]         # RAM stays one entry
+    again = upload(client, csv_text, mapping, False).json()
+    assert again["items_added"] == 0 and again["duplicate_count"] == 2                  # an old export can be imported again safely
+
+
+def test_one_row_cannot_flood_the_stock_with_laptops(client, laptop):
+    r = upload(client, "title,qty\nToo many,501\n", ["title", "quantity"], False, laptop["id"]).json()
+    assert r["items_added"] == 0 and r["error_count"] == 1 and "too much" in r["errors"][0]["message"]

@@ -25,18 +25,6 @@ class Base(BaseModel):
 
 
 # ---------------------------------------------------------------- items
-class UnitUpdate(Base):
-    """PATCH /api/units/{id}: serial and/or the unit's full wanted specs."""
-    serial: ShortText = None
-    specs: Optional[dict[str, Any]] = None
-
-
-class UnitIn(Base):
-    """A unit's serial inside an item PATCH. No id = a serial for a unit that is about to be created (quantity went up)."""
-    id: Optional[int] = None
-    serial: ShortText = None
-
-
 class ItemCreate(Base):
     title: str = Field(min_length=1, max_length=200)
     asset_tag: Annotated[Optional[Annotated[str, Field(max_length=40, pattern=r"^\S+$")]], BeforeValidator(_blank)] = None   # blank = generate one
@@ -47,8 +35,7 @@ class ItemCreate(Base):
     asking_price: Money = None
     min_offer: Money = None
     quantity: int = Field(default=1, ge=1, le=100_000)
-    serial: LongText = None                 # one serial per line (CSV import, simple clients); the form sends `units` instead
-    units: Optional[list[UnitIn]] = None
+    serial: ShortText = None
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None
@@ -65,11 +52,31 @@ class ItemUpdate(Base):
     asking_price: Money = None
     min_offer: Money = None
     quantity: Optional[Annotated[int, Field(ge=1, le=100_000)]] = None
-    units: Optional[list[UnitIn]] = None
+    serial: ShortText = None
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None
     specs: Optional[dict[str, Any]] = None
+
+
+class ItemBulk(Base):
+    """POST /api/items/bulk: one change for many items. Only the fields that are sent are changed."""
+    ids: Annotated[list[int], Field(min_length=1, max_length=2000)]
+    status: Optional[str] = None
+    condition_id: Optional[int] = None
+    cost: Money = None
+    asking_price: Money = None
+    min_offer: Money = None
+    location: ShortText = None
+    date_acquired: OptDate = None
+
+
+class CopiesIn(Base):
+    """POST /api/items/{id}/copies: one new item per serial ("" = no serial number)."""
+    serials: Annotated[list[Annotated[str, Field(max_length=300)]], Field(min_length=1, max_length=200)]
+    cost: Money = None                      # left out = same as the original
+    date_acquired: OptDate = None           # left out = same as the original
+    photos: bool = True
 
 
 # ---------------------------------------------------------------- listings
@@ -100,7 +107,6 @@ class ListingUpdate(Base):
 class SaleIn(Base):
     platform_id: Optional[int] = None
     quantity: int = Field(default=1, ge=1, le=100_000)
-    unit_ids: Optional[list[int]] = None           # which units went out (categories that track each unit); as many as quantity
     sold_price: MoneyRequired                      # total received for these units
     shipping_charged: Money = 0                    # what the buyer paid you for shipping
     shipping_cost: Money = 0                       # what the label actually cost you

@@ -44,8 +44,9 @@ def test_v1_database_upgrades_to_v2(tmp_path, monkeypatch):
     sale = conn.execute("SELECT * FROM sales WHERE item_id=1").fetchone()
     assert (sale["sold_price_cents"], sale["shipping_charged_cents"], sale["shipping_cost_cents"], sale["fee_amount_cents"]) == (24000, 1525, 1210, 3348)
     assert sale["shipped"] == 1 and sale["quantity"] == 1
-    lot = conn.execute("SELECT * FROM sales WHERE item_id=2").fetchone()
-    assert lot["quantity"] == 4 and lot["shipped"] == 0                      # old sales covered the whole lot
+    lot = conn.execute("SELECT s.* FROM sales s JOIN items i ON i.id = s.item_id WHERE i.title = 'Old RAM lot'").fetchall()
+    assert len(lot) == 4 and {x["quantity"] for x in lot} == {1} and not any(x["shipped"] for x in lot)   # the sale covered the whole lot of 4 laptops
+    assert sum(x["sold_price_cents"] for x in lot) == 10000
     assert conn.execute("SELECT fee_fixed_cents FROM platforms").fetchone()[0] == 30
     assert conn.execute("SELECT price_cents FROM listings").fetchone()[0] == 25050
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

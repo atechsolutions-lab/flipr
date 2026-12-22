@@ -4,7 +4,7 @@ Run:  uvicorn main:app --host 0.0.0.0 --port 8000
 Optional: set APP_PASSWORD to require a login (HTTP basic auth, any username).
 
 Money: stored as integer cents in the database, sent/received as dollars in the API (see money.py).
-Stock: an item has `quantity` units acquired; every sale takes some units; remaining = quantity - units sold.
+Stock: laptops are one item each (category track_units = 1). Other items have a `quantity`; every sale takes some, remaining = quantity - sold.
 """
 import csv
 import io
@@ -248,33 +248,19 @@ def add_option(list_id: int, body: sc.OptionIn):
         return one(conn, "SELECT * FROM list_options WHERE id=?", (cur.lastrowid,))
 
 
-def spec_sets(conn):
-    """Every saved set of specs: each item's own, then what single units override. Anything that looks for a value, changes it
-    or clears it has to go through here, so units are never forgotten."""
-    sets = [dict(i, table="items", item_id=i["id"]) for i in rows(conn, "SELECT id, category_id, specs FROM items")]
-    sets += [dict(u, table="units") for u in rows(
-        conn, "SELECT u.id, u.item_id, i.category_id, u.specs FROM units u JOIN items i ON i.id=u.item_id")]
-    for s in sets:
-        s["specs"] = json.loads(s["specs"] or "{}")
-    return sets
-
-
-def save_specs(conn, s):
-    conn.execute(f"UPDATE {s['table']} SET specs=? WHERE id=?", (json.dumps(s["specs"]), s["id"]))
-
-
 def option_refs(conn):
-    """{option_id: number of items using it}, counting conditions and dropdown specs (the item's own and its units')."""
+    """{option_id: number of items using it}, counting dropdown specs and conditions."""
     field_lists = {(f["category_id"], f["key"]) for f in
                    rows(conn, CAT_FIELDS_SQL + " WHERE f.type='dropdown'")}
-    users = {}                                             # option id -> ids of the items using it
-    for item in rows(conn, "SELECT id, condition_id FROM items WHERE condition_id IS NOT NULL"):
-        users.setdefault(item["condition_id"], set()).add(item["id"])
-    for s in spec_sets(conn):
-        for key, value in s["specs"].items():
-            if (s["category_id"], key) in field_lists and isinstance(value, int) and not isinstance(value, bool):
-                users.setdefault(value, set()).add(s["item_id"])
-    return {option_id: len(items) for option_id, items in users.items()}
+    usage = {}
+    for item in rows(conn, "SELECT id, category_id, condition_id, specs FROM items"):
+        used = {value for key, value in json.loads(item["specs"] or "{}").items()
+                if (item["category_id"], key) in field_lists and isinstance(value, int) and not isinstance(value, bool)}
+        if item["condition_id"]:
+            used.add(item["condition_id"])
+        for option_id in used:
+            usage[option_id] = usage.get(option_id, 0) + 1
+    return usage
 
 
 @app.get("/api/options/usage")
@@ -308,7 +294,7 @@ def delete_option(option_id: int):
 
 @app.post("/api/options/{option_id}/merge")
 def merge_option(option_id: int, body: sc.MergeIn):
-    """Re-point every item and unit from this option to another option in the same list, then delete it."""
+    """Re-point every item from this option to another option in the same list, then delete it."""
     with db.session() as conn:
         src = need(conn, "SELECT * FROM list_options WHERE id=?", (option_id,), "Option")
         dst = need(conn, "SELECT * FROM list_options WHERE id=?", (body.into_id,), "Target option")
@@ -317,17 +303,12 @@ def merge_option(option_id: int, body: sc.MergeIn):
         field_keys = {(f["category_id"], f["key"]) for f in rows(
             conn, CAT_FIELDS_SQL + " WHERE f.type='dropdown' AND f.list_id=?", (src["list_id"],))}
         conn.execute("UPDATE items SET condition_id=? WHERE condition_id=?", (dst["id"], src["id"]))
-        item_specs = {}                                    # items come first in spec_sets, so these are up to date for the units
-        for s in spec_sets(conn):
-            hits = [key for key, value in s["specs"].items() if (s["category_id"], key) in field_keys and value == src["id"]]
-            for key in hits:
-                s["specs"][key] = dst["id"]
-                if s["table"] == "units" and item_specs[s["item_id"]].get(key) == dst["id"]:
-                    del s["specs"][key]                    # same as the item now: the unit simply follows it again
-            if s["table"] == "items":
-                item_specs[s["id"]] = s["specs"]
+        for item in rows(conn, "SELECT id, category_id, specs FROM items"):
+            specs = json.loads(item["specs"] or "{}")
+            hits = [key for key, value in specs.items() if (item["category_id"], key) in field_keys and value == src["id"]]
             if hits:
-                save_specs(conn, s)
+                specs.update({key: dst["id"] for key in hits})
+                conn.execute("UPDATE items SET specs=? WHERE id=?", (json.dumps(specs), item["id"]))
         conn.execute("DELETE FROM list_options WHERE id=?", (src["id"],))
         return {"ok": True}
 
@@ -365,11 +346,11 @@ def update_category(cat_id: int, body: sc.CategoryUpdate):
                 raise HTTPException(409, "Category already exists")
             conn.execute("UPDATE categories SET name=? WHERE id=?", (body.name, cat_id))
         if body.track_units is not None:
-            if not body.track_units:
-                check_units_can_go(conn, [i["id"] for i in rows(conn, "SELECT id FROM items WHERE category_id=?", (cat_id,))])
+            lot = one(conn, "SELECT title, quantity FROM items WHERE category_id=? AND quantity > 1", (cat_id,))
+            if body.track_units and lot:
+                raise HTTPException(409, f"\"{lot['title']}\" is one entry with a quantity of {lot['quantity']}. Set the quantity of every item in "
+                                         "this category to 1 first, and add the others as their own entries.")
             conn.execute("UPDATE categories SET track_units=? WHERE id=?", (1 if body.track_units else 0, cat_id))
-            for item in rows(conn, "SELECT id FROM items WHERE category_id=?", (cat_id,)):   # units follow the new setting
-                sync_units(conn, item["id"])
         return {"ok": True}
 
 
@@ -393,15 +374,16 @@ def link_field(conn, cat_id, field_id, in_title=False):
 
 
 def items_with_value(conn, category_ids, key):
-    """Ids of the items in these categories with a value under this field key, on the item itself or on one of its units."""
-    return {s["item_id"] for s in spec_sets(conn) if s["category_id"] in category_ids and s["specs"].get(key) is not None}
+    """Items in these categories that currently have a value saved under this field key."""
+    return [i for i in rows(conn, "SELECT id, category_id, specs FROM items")
+            if i["category_id"] in category_ids and json.loads(i["specs"] or "{}").get(key) is not None]
 
 
 def clear_values(conn, category_ids, key):
-    for s in spec_sets(conn):
-        if s["category_id"] in category_ids and key in s["specs"]:
-            del s["specs"][key]
-            save_specs(conn, s)
+    for item in items_with_value(conn, category_ids, key):
+        specs = json.loads(item["specs"])
+        del specs[key]
+        conn.execute("UPDATE items SET specs=? WHERE id=?", (json.dumps(specs), item["id"]))
 
 
 def field_categories(conn, field_id):
@@ -605,7 +587,10 @@ def build_item(conn, data, existing=None):
     ex = existing or {}
     get = lambda key: data[key] if key in data else ex.get(key)
     category_id = get("category_id")
-    need(conn, "SELECT id FROM categories WHERE id=?", (category_id,), "Category")
+    cat = need(conn, "SELECT name, track_units FROM categories WHERE id=?", (category_id,), "Category")
+    quantity = get("quantity") or 1
+    if cat["track_units"] and quantity != 1:
+        raise HTTPException(400, f"{cat['name']}: every piece is its own entry, so the quantity has to be 1. Add the others with \"Add more like this\".")
     condition_id = get("condition_id") or None
     if condition_id:   # a condition must come from the Condition list
         row = one(conn, "SELECT l.name FROM list_options o JOIN lists l ON l.id=o.list_id WHERE o.id=?", (condition_id,))
@@ -615,7 +600,7 @@ def build_item(conn, data, existing=None):
     when = data.get("date_acquired") or ex.get("date_acquired") or date.today()
     out = {
         "title": get("title"), "category_id": category_id, "condition_id": condition_id,
-        "quantity": get("quantity") or 1, "location": get("location"), "notes": get("notes"),
+        "quantity": quantity, "serial": get("serial"), "location": get("location"), "notes": get("notes"),
         "date_acquired": when.isoformat() if hasattr(when, "isoformat") else when,
         "specs": sanitize_specs(conn, category_id, specs_in),
     }
@@ -645,77 +630,13 @@ def next_asset_tag(conn):
     return db.next_asset_tag(conn)
 
 
-def serial_lines(text):
-    """The serial box holds one serial per line, one line per unit."""
-    return [x.strip()[:300] for x in (text or "").split("\n")]
-
-
-def check_units_can_go(conn, item_ids):
-    """A category that doesn't track units keeps only an item's first unit. Refuse to switch while another unit still holds a
-    serial number or specs of its own, because those can't be brought back."""
-    blocked = []
-    for item_id in item_ids:
-        extra = rows(conn, "SELECT serial, specs FROM units WHERE item_id=? ORDER BY id", (item_id,))[1:]
-        if any(u["serial"] or json.loads(u["specs"] or "{}") for u in extra):
-            blocked.append(one(conn, "SELECT title FROM items WHERE id=?", (item_id,))["title"])
-    if blocked:
-        who = f'"{blocked[0]}" has' if len(blocked) == 1 else f'"{blocked[0]}" and {len(blocked) - 1} more have'
-        raise HTTPException(409, f"Nothing was changed: {who} several units with their own serial number or specs, and all but the "
-                                 "first would be deleted. Remove those units from the item first if you really want this.")
-
-
-def sync_units(conn, item_id, new_serials=(), first_tag=None):
-    """Keep the item's units in step with its quantity and sales (call after any change to either):
-    (Only categories with track_units get one unit per piece; others keep a single unit.)
-    1. a sale that now covers fewer units lets its highest units go back to stock,
-    2. missing units are added (new tag each; new_serials fill them in order; first_tag is for the very first one),
-    3. each sale takes the lowest free units it still needs,
-    4. extra units that are not sold are removed (highest first). Tags are never reused."""
-    item = one(conn, "SELECT i.quantity, c.track_units FROM items i JOIN categories c ON c.id=i.category_id WHERE i.id=?", (item_id,))
-    tracked = bool(item["track_units"])
-    quantity = item["quantity"] if tracked else 1          # untracked (RAM, NICs): one unit / one tag, however many pieces
-    units = rows(conn, "SELECT * FROM units WHERE item_id=? ORDER BY id", (item_id,))
-    sales = rows(conn, "SELECT id, quantity FROM sales WHERE item_id=? ORDER BY id", (item_id,)) if tracked else []
-    if not tracked:                                        # sales do not use up units here
-        conn.execute("UPDATE units SET sale_id=NULL WHERE item_id=?", (item_id,))
-        for u in units:
-            u["sale_id"] = None
-    for sale in sales:
-        mine = [u for u in units if u["sale_id"] == sale["id"]]
-        for u in mine[sale["quantity"]:]:
-            conn.execute("UPDATE units SET sale_id=NULL WHERE id=?", (u["id"],))
-            u["sale_id"] = None
-    spare = list(new_serials)
-    while len(units) < quantity:
-        tag = first_tag if (first_tag and not units) else next_asset_tag(conn)
-        serial = (spare.pop(0) if spare else "") or None
-        uid = conn.execute("INSERT INTO units (item_id, asset_tag, serial) VALUES (?,?,?)", (item_id, tag, serial)).lastrowid
-        units.append({"id": uid, "asset_tag": tag, "serial": serial, "sale_id": None})
-    for sale in sales:
-        need_more = sale["quantity"] - sum(1 for u in units if u["sale_id"] == sale["id"])
-        for u in [u for u in units if not u["sale_id"]][:max(need_more, 0)]:
-            conn.execute("UPDATE units SET sale_id=? WHERE id=?", (sale["id"], u["id"]))
-            u["sale_id"] = sale["id"]
-    for u in [u for u in reversed(units) if not u["sale_id"]][:max(len(units) - quantity, 0)]:
-        conn.execute("DELETE FROM units WHERE id=?", (u["id"],))
-        units.remove(u)
-    if units:    # the item's own tag column mirrors its first unit (CSV export, old links)
-        conn.execute("UPDATE items SET asset_tag=? WHERE id=?", (units[0]["asset_tag"], item_id))
-
-
 def insert_item(conn, body: sc.ItemCreate):
     """Validate and insert one new item; returns its id. Shared by the item form and the CSV import."""
     if body.status not in db.MANUAL_STATUSES:
         raise HTTPException(400, "New items can only be Acquired, Ready, Listed or Removed. Sold is set by recording a sale.")
-    data = body.model_dump()
-    lines = [(u.serial or "") for u in body.units] if body.units else (serial_lines(body.serial) if body.serial else [])
-    tracked = one(conn, "SELECT track_units FROM categories WHERE id=?", (body.category_id,))
-    if tracked and tracked["track_units"] and lines:       # laptops: the serials you list ARE the quantity
-        data["quantity"] = len(lines)
-    v = build_item(conn, data)
+    v = build_item(conn, body.model_dump())
     if body.asset_tag:                                     # a tag that came with the data (CSV import): keep it if it is free
-        if one(conn, "SELECT id FROM units WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)) or \
-                one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)):
+        if one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (body.asset_tag,)):
             raise HTTPException(409, f"Asset tag {body.asset_tag} is already used by another item")
         v["asset_tag"] = body.asset_tag
     else:
@@ -723,9 +644,7 @@ def insert_item(conn, body: sc.ItemCreate):
     v["status"] = body.status
     touch_options(conn, v["specs"], v["condition_id"])
     v["specs"] = json.dumps(v["specs"])
-    cur = conn.execute(f"INSERT INTO items ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", list(v.values()))
-    sync_units(conn, cur.lastrowid, lines, first_tag=v["asset_tag"])   # one unit per quantity, each with its own tag
-    return cur.lastrowid
+    return conn.execute(f"INSERT INTO items ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", list(v.values())).lastrowid
 
 
 @app.post("/api/items")
@@ -734,56 +653,90 @@ def create_item(body: sc.ItemCreate):
         return load_items(conn, insert_item(conn, body))[0]
 
 
+def change_item(conn, item_id, data):
+    """Change an item; data holds only the fields to change. Shared by the item form and "change several"."""
+    existing = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
+    data = {k: v for k, v in data.items() if v is not None or k not in ("title", "category_id", "quantity", "status")}   # these can't be cleared
+    sold = sold_units(conn, item_id)
+    quantity = data.get("quantity", existing["quantity"])
+    if quantity < sold:
+        raise HTTPException(400, f"{sold} unit(s) are already sold, so the quantity can't be below that.")
+    status = existing["status"]
+    new_status = data.pop("status", None)
+    if new_status and new_status != existing["status"]:
+        if new_status not in db.MANUAL_STATUSES:
+            raise HTTPException(400, "Sold/Shipped are set by recording a sale, not by hand.")
+        if sold > 0 and sold >= quantity:
+            raise HTTPException(400, "This item is fully sold. Delete its sale(s) before changing the status.")
+        status = new_status
+    v = build_item(conn, data, existing)
+    v["status"] = status
+    touch_options(conn, v["specs"], v["condition_id"])
+    v["specs"] = json.dumps(v["specs"])
+    sets = ", ".join(f"{k}=?" for k in v)
+    conn.execute(f"UPDATE items SET {sets}, updated_at=? WHERE id=?", list(v.values()) + [now(), item_id])
+    sync_status(conn, item_id)
+
+
 @app.patch("/api/items/{item_id}")
 def update_item(item_id: int, body: sc.ItemUpdate):
     with db.session() as conn:
-        existing = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
-        data = body.model_dump(exclude_unset=True)
-        for key in ("title", "category_id", "quantity", "status"):     # these can't be cleared
-            if key in data and data[key] is None:
-                data.pop(key)
-        cat = one(conn, "SELECT track_units FROM categories WHERE id=?", (data.get("category_id") or existing["category_id"],))
-        if cat and cat["track_units"] and body.units is not None:
-            # laptops: the units list is the truth. Units left out are removed (sold ones stay), new entries are new units
-            have = {u["id"]: u for u in rows(conn, "SELECT id, sale_id FROM units WHERE item_id=?", (item_id,))}
-            kept = {u.id for u in body.units if u.id in have} | {i for i, u in have.items() if u["sale_id"]}
-            for uid in set(have) - kept:
-                conn.execute("DELETE FROM units WHERE id=?", (uid,))
-            data["quantity"] = max(len(kept) + sum(1 for u in body.units if u.id is None), 1)
-        elif cat and not cat["track_units"]:               # moving to a category that keeps one unit
-            check_units_can_go(conn, [item_id])
-        units = sold_units(conn, item_id)
-        quantity = data.get("quantity", existing["quantity"])
-        if quantity < units:
-            raise HTTPException(400, f"{units} unit(s) are already sold, so the quantity can't be below that.")
-        status = existing["status"]
-        new_status = data.pop("status", None)
-        if new_status and new_status != existing["status"]:
-            if new_status not in db.MANUAL_STATUSES:
-                raise HTTPException(400, "Sold/Shipped are set by recording a sale, not by hand.")
-            if units > 0 and units >= quantity:
-                raise HTTPException(400, "This item is fully sold. Delete its sale(s) before changing the status.")
-            status = new_status
-        v = build_item(conn, data, existing)
-        v["status"] = status
-        touch_options(conn, v["specs"], v["condition_id"])
-        v["specs"] = json.dumps(v["specs"])
-        sets = ", ".join(f"{k}=?" for k in v)
-        conn.execute(f"UPDATE items SET {sets}, updated_at=? WHERE id=?", list(v.values()) + [now(), item_id])
-        new_serials = []
-        if body.units is not None:             # existing units: save their serials; entries without an id are serials for new units
-            known = {u["id"] for u in rows(conn, "SELECT id FROM units WHERE item_id=?", (item_id,))}
-            for u in body.units:
-                serial = (u.serial or "").strip() or None
-                if u.id in known:
-                    conn.execute("UPDATE units SET serial=? WHERE id=?", (serial, u.id))
-                elif u.id is None:
-                    new_serials.append(serial or "")
-        if "category_id" in data and data["category_id"] != existing["category_id"]:
-            conn.execute("UPDATE units SET specs='{}' WHERE item_id=?", (item_id,))   # the old category's fields no longer apply
-        sync_units(conn, item_id, new_serials)
-        sync_status(conn, item_id)
+        change_item(conn, item_id, body.model_dump(exclude_unset=True))
         return load_items(conn, item_id)[0]
+
+
+@app.post("/api/items/bulk")
+def change_many(body: sc.ItemBulk):
+    """The same change to several items at once: all of them, or none. The status of sold items follows their sale, so it is left alone."""
+    changes = body.model_dump(exclude_unset=True, exclude={"ids"})
+    if not changes:
+        raise HTTPException(400, "Nothing to change was filled in.")
+    kept_status = 0
+    with db.session() as conn:
+        for item_id in dict.fromkeys(body.ids):
+            item = need(conn, "SELECT status FROM items WHERE id=?", (item_id,), "Item")
+            data = dict(changes)
+            if "status" in data and item["status"] in ("sold", "shipped"):
+                del data["status"]
+                kept_status += 1
+            change_item(conn, item_id, data)
+    return {"changed": len(set(body.ids)), "kept_status": kept_status}
+
+
+@app.post("/api/items/{item_id}/copies")
+def add_copies(item_id: int, body: sc.CopiesIn):
+    """More laptops of the same kind: one new item per serial number, with everything else copied from this one."""
+    with db.session() as conn:
+        src = need(conn, "SELECT i.*, c.track_units FROM items i JOIN categories c ON c.id=i.category_id WHERE i.id=?", (item_id,), "Item")
+        if not src["track_units"]:
+            raise HTTPException(400, "This item has a quantity. Raise that instead of adding copies.")
+        serials = [(x or "").strip() for x in body.serials]
+        given = [x for x in serials if x]
+        lower = [x.lower() for x in given]
+        twice = next((x for x in given if lower.count(x.lower()) > 1), None)
+        if twice:                                          # the scanner read the same laptop twice
+            raise HTTPException(400, f"Serial number {twice} is in the list twice.")
+        for x in given:
+            there = one(conn, "SELECT asset_tag FROM items WHERE serial=? COLLATE NOCASE AND status IN ('acquired', 'ready', 'listed')", (x,))
+            if there:
+                raise HTTPException(409, f"Serial number {x} is already in stock as {there['asset_tag']}.")
+        row = {k: src[k] for k in ("title", "category_id", "condition_id", "cost_cents", "asking_cents", "min_offer_cents", "location",
+                                   "notes", "date_acquired", "specs")}
+        row["status"] = src["status"] if src["status"] in OPEN_STATUSES else get_settings(conn)["default_status"]
+        if "cost" in body.model_fields_set:
+            row["cost_cents"] = to_cents(body.cost)
+        if body.date_acquired:
+            row["date_acquired"] = body.date_acquired.isoformat()
+        photos = rows(conn, "SELECT filename, thumb, sort, is_cover FROM photos WHERE item_id=? ORDER BY sort, id", (item_id,)) if body.photos else []
+        ids = []
+        for serial in serials:
+            new = dict(row, serial=serial or None, asset_tag=next_asset_tag(conn))
+            new_id = conn.execute(f"INSERT INTO items ({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", list(new.values())).lastrowid
+            for p in photos:                               # same files, own rows (see remove_photo_files)
+                conn.execute("INSERT INTO photos (item_id, filename, thumb, sort, is_cover) VALUES (?,?,?,?,?)",
+                             (new_id, p["filename"], p["thumb"], p["sort"], p["is_cover"]))
+            ids.append(new_id)
+        return {"ids": ids}
 
 
 @app.delete("/api/items/{item_id}")
@@ -843,16 +796,13 @@ def load_items(conn, item_id=None, internal=False):
     """Items with category, photos, listings, sales and readable spec text.
     internal=True keeps the exact cents under "_c" for the dashboard."""
     where, args = ("WHERE i.id=?", (item_id,)) if item_id else ("", ())
-    items = rows(conn, f"SELECT i.*, c.name AS category FROM items i JOIN categories c ON c.id=i.category_id {where} "
+    items = rows(conn, f"SELECT i.*, c.name AS category, c.track_units FROM items i JOIN categories c ON c.id=i.category_id {where} "
                        "ORDER BY i.id DESC", args)
     labels = {o["id"]: o["value"] for o in rows(conn, "SELECT id, value FROM list_options")}
     fields = {}
     for f in rows(conn, CAT_FIELDS_SQL + " ORDER BY cf.sort, f.id"):
         fields.setdefault(f["category_id"], []).append(f)
-    photos, listings, sales, units = {}, {}, {}, {}
-    for u in rows(conn, "SELECT * FROM units ORDER BY id"):
-        u["sold"] = u["sale_id"] is not None
-        units.setdefault(u["item_id"], []).append(u)
+    photos, listings, sales = {}, {}, {}
     for p in rows(conn, "SELECT * FROM photos ORDER BY sort, id"):
         photos.setdefault(p["item_id"], []).append(p)
     for l in rows(conn, "SELECT l.*, p.name AS platform FROM listings l JOIN platforms p ON p.id=l.platform_id ORDER BY l.id"):
@@ -870,21 +820,11 @@ def load_items(conn, item_id=None, internal=False):
         shown, title_bits = spec_view(specs, fields.get(it["category_id"], []), labels)
         it["spec_text"] = shown
         it["summary"] = " · ".join(title_bits)
-        shipped_sales = {x["id"] for x in sales.get(it["id"], []) if x["shipped"]}
-        # a unit's own status: sold/shipped from its sale, otherwise the item's manual status (acquired/ready/listed/removed)
-        unit_status = lambda u: ("shipped" if u["sale_id"] in shipped_sales else "sold") if u["sold"] else it["status"]
-        it["units"] = []
-        for u in units.get(it["id"], []):
-            overrides = json.loads(u["specs"] or "{}")                         # only the fields this unit changes (None = blanked)
-            effective = {k: v for k, v in {**specs, **overrides}.items() if v is not None}
-            u_shown, u_bits = spec_view(effective, fields.get(it["category_id"], []), labels)
-            for row in u_shown:
-                row["custom"] = row["key"] in overrides
-            it["units"].append({"id": u["id"], "asset_tag": u["asset_tag"], "serial": u["serial"] or "", "sold": u["sold"], "sale_id": u["sale_id"], "status": unit_status(u),
-                                "specs": effective, "custom": sorted(overrides), "spec_text": u_shown, "summary": " · ".join(u_bits)})
-        if it["units"]:
-            it["asset_tag"] = it["units"][0]["asset_tag"]
-        it["serial"] = "\n".join(u["serial"] for u in it["units"])    # all serials, one per line (search + CSV export)
+        it["serial"] = it["serial"] or ""
+        # laptops of the same model are shown together in Inventory. Field keys never change, so renaming "Model" does no harm
+        text = lambda v: labels.get(v, "") if isinstance(v, int) else str(v or "")       # dropdowns store option ids
+        model = f"{text(specs.get('brand'))} {text(specs.get('model'))}".strip() if text(specs.get("model")) else ""
+        it["model"] = model if it.pop("track_units") else ""
         it["photos"] = photos.get(it["id"], [])
         it["cover"] = next((p for p in it["photos"] if p["is_cover"]), it["photos"][0] if it["photos"] else None)
         it["listings"] = listings.get(it["id"], [])
@@ -923,50 +863,23 @@ def list_items():
 
 @app.get("/api/items/{item_id}")
 def get_item(item_id: int):
+    """One item, plus the others of the same model ("same_model") for the list on its page."""
     with db.session() as conn:
-        found = load_items(conn, item_id)
-        if not found:
-            raise HTTPException(404, "Item not found")
-        return found[0]
-
-
-@app.get("/api/units/{unit_id}")
-def get_unit(unit_id: int):
-    """The item a unit belongs to (with all its units); the unit page picks its own unit out of it."""
-    with db.session() as conn:
-        unit = need(conn, "SELECT item_id FROM units WHERE id=?", (unit_id,), "Unit")
-        return load_items(conn, unit["item_id"])[0]
-
-
-@app.patch("/api/units/{unit_id}")
-def update_unit(unit_id: int, body: sc.UnitUpdate):
-    """Change one unit: its serial and/or its specs. `specs` is the unit's full wanted spec set; only the fields that differ
-    from the item are stored (as overrides), so the rest keeps following the item."""
-    with db.session() as conn:
-        unit = need(conn, "SELECT * FROM units WHERE id=?", (unit_id,), "Unit")
-        item = need(conn, "SELECT * FROM items WHERE id=?", (unit["item_id"],), "Item")
-        data = body.model_dump(exclude_unset=True)
-        if "serial" in data:
-            conn.execute("UPDATE units SET serial=? WHERE id=?", ((data["serial"] or "").strip() or None, unit_id))
-        if data.get("specs") is not None:
-            wanted = sanitize_specs(conn, item["category_id"], data["specs"])
-            base = json.loads(item["specs"] or "{}")
-            overrides = {k: v for k, v in wanted.items() if base.get(k) != v}
-            overrides.update({k: None for k in base if k not in wanted})        # the item has a value, this unit has none
-            touch_options(conn, wanted, None)
-            conn.execute("UPDATE units SET specs=? WHERE id=?", (json.dumps(overrides), unit_id))
-        conn.execute("UPDATE items SET updated_at=? WHERE id=?", (now(), item["id"]))
-        return load_items(conn, item["id"])[0]
+        items = load_items(conn)
+    found = next((i for i in items if i["id"] == item_id), None)
+    if not found:
+        raise HTTPException(404, "Item not found")
+    keys = ("id", "asset_tag", "serial", "status", "condition", "asking_price", "spec_text")
+    same = [i for i in items if found["model"] and i["id"] != item_id and i["category_id"] == found["category_id"]
+            and i["model"].lower() == found["model"].lower()]
+    return dict(found, same_model=[{k: i[k] for k in keys} for i in same])
 
 
 @app.get("/api/tag/{tag}")
 def find_by_tag(tag: str):
     """Which item has this asset tag? (QR codes link to #/tag/FL-000042, which the app resolves with this.)"""
     with db.session() as conn:
-        found = one(conn, "SELECT u.item_id AS id, u.id AS unit_id, c.track_units AS tracked FROM units u JOIN items i ON i.id = u.item_id "
-                         "JOIN categories c ON c.id = i.category_id WHERE u.asset_tag = ? COLLATE NOCASE", (tag,))
-        if found:
-            found["tracked"] = bool(found["tracked"])
+        found = one(conn, "SELECT id FROM items WHERE asset_tag = ? COLLATE NOCASE", (tag,))
     if not found:
         raise HTTPException(404, f"No item has asset tag {tag}")
     return found
@@ -1004,6 +917,10 @@ MAX_FULL, MAX_THUMB = 1600, 400
 
 
 def remove_photo_files(p):
+    """Delete a photo's files, unless another item still shows them (copies made with "Add more like this" share the files)."""
+    with db.session() as conn:
+        if one(conn, "SELECT id FROM photos WHERE filename=?", (p["filename"],)):
+            return
     for name in (p["filename"], p["thumb"]):
         try:
             os.remove(os.path.join(db.PHOTO_DIR, name))
@@ -1149,31 +1066,13 @@ def check_units(conn, item, quantity, exclude_sale_id=None):
         raise HTTPException(400, f"Only {left} unit(s) left to sell.")
 
 
-def take_units(conn, item, sale_id, body: sc.SaleIn):
-    """Give the sale exactly the units ticked in the sale form. Without a choice, sync_units picks the lowest free ones."""
-    tracked = one(conn, "SELECT track_units FROM categories WHERE id=?", (item["category_id"],))["track_units"]
-    if body.unit_ids is None or not tracked:
-        return
-    chosen = set(body.unit_ids)
-    if len(chosen) != body.quantity:
-        raise HTTPException(400, f"Pick exactly {body.quantity} unit(s): {len(chosen)} picked.")
-    free = {u["id"] for u in rows(conn, "SELECT id FROM units WHERE item_id=? AND (sale_id IS NULL OR sale_id=?)", (item["id"], sale_id))}
-    if not chosen <= free:
-        raise HTTPException(400, "One of those units is already sold, or is not part of this item.")
-    conn.execute("UPDATE units SET sale_id=NULL WHERE sale_id=?", (sale_id,))
-    for unit_id in chosen:
-        conn.execute("UPDATE units SET sale_id=? WHERE id=?", (sale_id, unit_id))
-
-
 @app.post("/api/items/{item_id}/sales")
 def add_sale(item_id: int, body: sc.SaleIn):
     with db.session() as conn:
         item = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
         check_units(conn, item, body.quantity)
         v = sale_columns(conn, body)
-        cur = conn.execute(f"INSERT INTO sales (item_id, {', '.join(v)}) VALUES (?, {', '.join('?' * len(v))})", [item_id] + list(v.values()))
-        take_units(conn, item, cur.lastrowid, body)
-        sync_units(conn, item_id)
+        conn.execute(f"INSERT INTO sales (item_id, {', '.join(v)}) VALUES (?, {', '.join('?' * len(v))})", [item_id] + list(v.values()))
         sync_status(conn, item_id)
         return load_items(conn, item_id)[0]
 
@@ -1186,8 +1085,6 @@ def update_sale(sale_id: int, body: sc.SaleIn):
         check_units(conn, item, body.quantity, exclude_sale_id=sale_id)
         v = sale_columns(conn, body, keep_platform_id=sale["platform_id"])
         conn.execute(f"UPDATE sales SET {', '.join(k + '=?' for k in v)} WHERE id=?", list(v.values()) + [sale_id])
-        take_units(conn, item, sale_id, body)
-        sync_units(conn, item["id"])
         sync_status(conn, item["id"])
         return load_items(conn, item["id"])[0]
 
@@ -1196,8 +1093,7 @@ def update_sale(sale_id: int, body: sc.SaleIn):
 def delete_sale(sale_id: int):
     with db.session() as conn:
         sale = need(conn, "SELECT * FROM sales WHERE id=?", (sale_id,), "Sale")
-        conn.execute("DELETE FROM sales WHERE id=?", (sale_id,))     # its units go back to stock (sale_id set to NULL)
-        sync_units(conn, sale["item_id"])
+        conn.execute("DELETE FROM sales WHERE id=?", (sale_id,))
         sync_status(conn, sale["item_id"])
         return load_items(conn, sale["item_id"])[0]
 
@@ -1286,7 +1182,8 @@ def data_info():
     db_bytes = size(db.DB_PATH) + size(db.DB_PATH + "-wal")
     photo_bytes = sum(size(os.path.join(db.PHOTO_DIR, n)) for n in os.listdir(db.PHOTO_DIR))
     with db.session() as conn:
-        counts = {t: one(conn, f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("items", "sales", "photos")}
+        counts = {name: one(conn, f"SELECT COUNT({what}) AS n FROM {name}")["n"]          # copies share photo files: count each file once
+                  for name, what in (("items", "*"), ("sales", "*"), ("photos", "DISTINCT filename"))}
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     return {"app_version": APP_VERSION, "schema_version": version, "db_bytes": db_bytes, "photo_bytes": photo_bytes, **counts}
 
@@ -1297,6 +1194,7 @@ BASE_TARGETS = [("title", "Title"), ("asset_tag", "Asset tag"), ("category", "Ca
                 ("quantity", "Quantity"), ("cost", "Cost each"), ("asking_price", "Asking price each"),
                 ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
                 ("date_acquired", "Date acquired"), ("notes", "Notes")]
+MAX_PER_ROW = 500                                              # most laptops one row can stand for
 MAX_REPORTED = 50                                              # per-row problems listed in the report; the rest are only counted
 
 
@@ -1364,14 +1262,12 @@ def run_import(conn, data, mapping, default_category_id):
     for f in rows(conn, CAT_FIELDS_SQL):
         cat_fields.setdefault(f["category_id"], {})[f["id"]] = f
     cond_list = one(conn, "SELECT id FROM lists WHERE name='Condition'")
-    serials_of = {}
-    for r in rows(conn, "SELECT item_id, serial FROM units ORDER BY id"):
-        serials_of.setdefault(r["item_id"], []).append(r["serial"] or "")
-    existing = {(r["title"].lower(), "\n".join(serials_of.get(r["id"], [])).strip().lower()) for r in rows(conn, "SELECT id, title FROM items")}
+    existing = {(r["title"].lower(), (r["serial"] or "").strip().lower()) for r in rows(conn, "SELECT title, serial FROM items")}
+    own_entry = {c["id"] for c in rows(conn, "SELECT id FROM categories WHERE track_units=1")}
     default_status = get_settings(conn)["default_status"]
     made = [0]                                                 # dropdown choices added on the fly
 
-    report = {"total": 0, "imported": 0, "duplicates": [], "duplicate_count": 0, "skipped_sold": 0, "errors": [], "error_count": 0,
+    report = {"total": 0, "imported": 0, "items_added": 0, "duplicates": [], "duplicate_count": 0, "skipped_sold": 0, "errors": [], "error_count": 0,
               "unknown_categories": {}, "unknown_statuses": {}, "ignored_values": 0, "created_options": 0}
 
     def problem(n, message):
@@ -1428,21 +1324,30 @@ def run_import(conn, data, mapping, default_category_id):
                 else:
                     specs[field["key"]] = value[:300]
 
-            serial = cell("serial")
-            if (title.lower(), serial.lower()) in existing:    # already in Flipr (same title + serial): skip, so re-importing is safe
+            # laptops: a row with quantity 3 (serials one per line) becomes 3 items; anything else is one item with a quantity
+            serials, quantity = [cell("serial")], ci.parse_int(cell("quantity"), "Quantity") or 1
+            if category_id in own_entry:
+                if quantity > MAX_PER_ROW:
+                    raise ci.CsvError(f"Quantity {quantity} is too much for one row here: every piece becomes its own entry ({MAX_PER_ROW} at most)")
+                lines = [x.strip() for x in cell("serial").split("\n") if x.strip()]
+                serials, quantity = lines + [""] * (max(quantity, 1) - len(lines)), 1
+            new = [x for x in serials if (title.lower(), x.lower()) not in existing]
+            if not new:                                        # already in Flipr (same title + serial): skip, so re-importing is safe
                 report["duplicate_count"] += 1
                 if len(report["duplicates"]) < MAX_REPORTED:
                     report["duplicates"].append({"row": n, "title": title})
                 continue
 
-            body = sc.ItemCreate(
-                title=title, asset_tag=cell("asset_tag"), category_id=category_id, status=status, condition_id=condition_id,
+            bodies = [sc.ItemCreate(
+                title=title, asset_tag=cell("asset_tag") if k == 0 else None, category_id=category_id, status=status, condition_id=condition_id,
                 cost=ci.parse_number(cell("cost"), "Cost"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
-                min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=ci.parse_int(cell("quantity"), "Quantity") or 1,
-                serial=serial, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),
-                specs=specs)
-            insert_item(conn, body)
+                min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=quantity,
+                serial=x, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),
+                specs=specs) for k, x in enumerate(new)]                     # the row's tag goes to its first laptop
+            for body in bodies:
+                insert_item(conn, body)
             report["imported"] += 1
+            report["items_added"] += len(bodies)
         except ci.CsvError as e:
             problem(n, str(e))
         except ValidationError as e:

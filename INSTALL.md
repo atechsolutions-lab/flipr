@@ -128,7 +128,7 @@ docker compose up -d --build          # Docker
 # plain Python: git pull, pip install -r requirements.txt, restart the service
 ```
 
-Database upgrades run automatically on start. Before changing anything, Flipr copies your old database next to it as `data/inventory.db.v1.bak` or `.v2.bak` (matching the version you upgraded from). Back up first anyway.
+Database upgrades run automatically on start. Before changing anything, Flipr copies your old database next to it as `data/inventory.db.v9.bak` (the number is the database version you upgraded from). To go back to an older Flipr, put that file back as `inventory.db` (with Flipr stopped, and without the `-wal`/`-shm` files) before you start the old version. Back up first anyway.
 
 ## Uninstall
 

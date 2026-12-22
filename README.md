@@ -76,12 +76,16 @@ Data goes to `./data` (override with the `DATA_DIR` environment variable).
 4. Add your first item with **＋ Add item**.
 
 ## How stock and money work
-- An item has a **quantity** (units you acquired). Each sale takes some units; the rest stay in stock.
-  When every unit is sold the item becomes **Sold** (or **Shipped** once all its sales are marked shipped).
+- **Laptops and computers: one entry per piece**, each with its own asset tag, serial number, specs, price and sale.
+  Inventory shows laptops of the same model as one line; open it to see each of them. *Add more like this* on an item copies it, one entry per serial number.
+  Tick several and press *Change…* to give them the same price, status, condition or shelf.
+- **RAM, cables and other parts: one entry with a quantity.** Each sale takes some; the rest stay in stock.
+  You choose this per category (Settings → Catalog → Categories, *One entry per piece*).
+- When everything is sold the item becomes **Sold** (or **Shipped** once all its sales are marked shipped).
   Sold/Shipped are never set by hand — record or delete a sale instead.
-- Cost, asking price and lowest offer are **per unit**; a sale's price is the **total** received for the units in that sale.
+- Cost, asking price and lowest offer are **per piece**; a sale's price is the **total** received for the pieces in that sale.
 - Fee = (sold price + shipping paid by buyer) × fee % + fixed fee (you can type your own total per sale).
-- Profit = sold price + shipping paid by buyer − fees − your shipping cost − (cost × units sold).
+- Profit = sold price + shipping paid by buyer − fees − your shipping cost − (cost × pieces sold).
 
 ## Versions
 The running version is shown in **Settings → Data** (and in `/docs`). It comes from the `VERSION` file; what changed is in [CHANGELOG.md](CHANGELOG.md).
@@ -97,8 +101,8 @@ docker compose stop && tar czf flipr-backup-$(date +%F).tgz data && docker compo
 ```
 Or use **Settings → Data**: *Download backup* (zip of database + photos) and *Restore from backup…* (saves a safety copy first, in `data/safety/`).
 
-**Upgrading from an older Flipr:** the first start converts the database automatically (money to cents, many sales per item)
-and keeps your old file next to it as `data/inventory.db.v1.bak` (or `.v2.bak`).
+**Upgrading from an older Flipr:** the first start converts the database automatically (since 2.0.0: one entry per laptop)
+and keeps your old file next to it as `data/inventory.db.v9.bak` (the number is the database version you came from).
 
 ## Development
 ```bash
@@ -114,7 +118,7 @@ Interactive API docs are available at `/docs`.
 ```
 main.py          FastAPI app: JSON API + serves the UI
 schemas.py       request validation (pydantic)
-db.py            SQLite schema, migrations (v1→v6), connection helper, first-run seed data
+db.py            SQLite schema, migrations (v1→v10), connection helper, first-run seed data
 money.py         dollars <-> cents helpers
 csv_import.py      CSV parsing helpers for the importer
 VERSION           app version (MAJOR.MINOR.PATCH), see CHANGELOG.md

@@ -86,11 +86,10 @@ def test_a_failed_photo_is_not_hidden_by_the_next_message():
     js = read("app.js")
     body = js[js.index("const created = await api('POST', '/api/items', body);"):]
     body = body[:body.index("if (another) route();")]
-    assert "if (failed) toast('Item added, but photos failed: ' + failed, true); else toast('Item added');" in body
+    assert "problems.push('photos failed: ' + e.message)" in body and "if (problems.length) toast('Item added, but ' + problems.join('; '), true); else toast(" in body
     assert body.count("toast(") == 2
 
 
-def test_sale_form_sends_the_ticked_units():
-    js = read("app.js")
-    body = js[js.index("function openSaleModal"):]
-    assert "unit_ids: units.length ? [...picked] : null" in body and "Tick which unit you sold first" in body
+def test_a_phone_page_cannot_be_pushed_wider_than_the_screen():
+    # "1fr" alone grows with its content; minmax(0, 1fr) does not (the item page was 483 px wide on a 390 px phone)
+    assert "@media (max-width: 1000px) { .cols { grid-template-columns: minmax(0, 1fr); }" in read("style.css")

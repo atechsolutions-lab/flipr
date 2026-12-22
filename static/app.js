@@ -15,10 +15,8 @@ const money = (n) => {
 /* Does the search text name exactly this item's asset tag? "FL-000042", "fl-42" and "FL42" all find tag FL-000042. */
 function isTagSearch(item, q) {
   const m = q.match(/^fl-?(\d+)$/);
-  return (item.units || []).some((u) => {                   // any unit's tag counts
-    const tag = u.asset_tag.toLowerCase(), t = tag.match(/^fl-(\d+)$/);
-    return tag === q || !!(m && t && Number(m[1]) === Number(t[1]));
-  });
+  const tag = item.asset_tag.toLowerCase(), t = tag.match(/^fl-(\d+)$/);
+  return tag === q || !!(m && t && Number(m[1]) === Number(t[1]));
 }
 /* In stock for at least the "stale after" setting? (only items still in stock count) */
 const isStale = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0 && i.days_in_stock != null && i.days_in_stock >= S.meta.settings.stale_days;
@@ -288,7 +286,7 @@ function combo(listId, value, onChange) {
 }
 
 /* ---------- router (with unsaved-changes guard and a guard against slow pages painting over newer ones) ---------- */
-const OPEN = new Set();                                        // item ids whose unit rows are expanded in Inventory
+const OPEN = new Set();                                        // models whose group is open in Inventory
 const F = { q: '', status: 'active', category: '', sort: 'newest' };   // inventory filters survive navigation
 let routeSeq = 0;
 
@@ -296,18 +294,18 @@ async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || '#/dashboard';
   const [, rawPage, arg] = hash.split('/');
-  const page = ['dashboard', 'inventory', 'settings', 'item', 'unit', 'labels', 'tag'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
+  const page = ['dashboard', 'inventory', 'settings', 'item', 'labels', 'tag'].includes(rawPage) ? rawPage : 'dashboard';   // unknown hash -> dashboard
   const oldRule = document.getElementById('label-page-rule'); if (oldRule) oldRule.remove();   // the label page's @page rule must not leak to other pages
   if (page === 'tag') {                            // someone scanned a QR code: open the item that has this asset tag
     try {
       const found = await api('GET', `/api/tag/${encodeURIComponent(decodeURIComponent(arg || ''))}`);
-      if (seq === routeSeq) location.replace(found.tracked ? `#/unit/${found.unit_id}` : `#/item/${found.id}`);   // laptops: straight to that unit
+      if (seq === routeSeq) location.replace(`#/item/${found.id}`);
     } catch (e) { toast(e.message, true); if (seq === routeSeq) location.replace('#/inventory'); }
     return;
   }
   $main().classList.add('busy');                   // dims the old page only if the new one is slow
   document.querySelectorAll('#nav a').forEach((a) => {
-    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'unit', 'labels'].includes(page) ? 'inventory' : page);
+    const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'labels'].includes(page) ? 'inventory' : page);
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -317,7 +315,6 @@ async function route() {
     if (page === 'dashboard') await viewDashboard(view);
     else if (page === 'settings') await viewSettings(view);
     else if (page === 'item') await viewItem(view, arg === 'new' ? null : Number(arg));
-    else if (page === 'unit') await viewUnit(view, Number(arg));
     else if (page === 'labels') await viewLabels(view, arg);
     else await viewInventory(view);                // page is always one of the known routes here
   } catch (e) { view.append(h('div', { class: 'card bad' }, 'Error: ' + e.message)); }
@@ -375,34 +372,37 @@ function extraSummary(i) {
   return (i.summary || '').split(' · ').filter((p) => p && !t.includes(p.toLowerCase())).join(' · ');
 }
 
+const matchesStatus = (i, status) => status === 'all' || (status === 'active' ? ['acquired', 'ready', 'listed'].includes(i.status) : i.status === status);
+/* 'FL-000017 · 5CG0123ABC': enough to pick the right laptop from the shelf */
+const tagAndSerial = (i) => [i.asset_tag, i.serial].filter(Boolean).join(' · ');
+
+/* What tells these entries apart: returns a function that lists, for one of them, the condition and specs that are not the same on all. */
+function differences(items) {
+  const value = (i, label) => (i.spec_text.find((s) => s.label === label) || {}).value;
+  const differs = (get) => new Set(items.map(get)).size > 1;
+  const labels = [...new Set(items.flatMap((i) => i.spec_text.map((s) => s.label)))].filter((l) => differs((i) => value(i, l)));
+  const condition = differs((i) => i.condition);
+  return (i) => [condition ? i.condition : null, ...labels.map((l) => (value(i, l) === undefined ? null : `${l} ${value(i, l)}`))].filter(Boolean);
+}
+/* "$1,000.00 – $1,200.00", or one amount when they are all the same */
+function moneyRange(values) {
+  const known = values.filter((v) => v !== null && v !== undefined);
+  if (!known.length) return money(null);
+  const lo = Math.min(...known), hi = Math.max(...known);
+  return lo === hi ? money(lo) : `${money(lo)} – ${money(hi)}`;
+}
+
 async function viewInventory(main) {
   const items = await api('GET', '/api/items');
   const selected = new Set();
   const results = h('div', { class: 'card tablewrap' });
   const bulk = h('div', { class: 'bar card', hidden: true });
 
-  /* The units of an item that match the status filter. "In stock" = units not sold or removed; a status = units with that status. */
-  const unitsWith = (i, status) => i.units.filter((u) => status === 'all' || (status === 'active' ? ['acquired', 'ready', 'listed'].includes(u.status) : u.status === status));
-  const unitsShown = (i) => unitsWith(i, F.status);
-
-  const many = (i) => i.units.length > 1;
-  const tracked = (i) => { const c = S.meta.categories.find((x) => x.id === i.category_id); return !!(c && c.track_units); };
-  /* Qty: tracked items count the units matching the filter; plain-quantity items show what is left (or the total for sold/removed views) */
-  const qtyShown = (i) => tracked(i) ? (unitsShown(i).length || i.units.length) : (['active', 'all'].includes(F.status) ? i.remaining : i.quantity);
-  /* a child row: one unit of an item, with its own tag, serial and status */
-  const unitRow = (i, u) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
-    h('td', { class: 'gap', colspan: '2' }),
-    h('td', { class: 'main' }, h('a', { class: 'tag', href: '#/unit/' + u.id, onclick: (e) => e.stopPropagation() }, u.asset_tag), u.serial ? [' · ', u.serial] : h('span', { class: 'muted' }, ' · no serial'),
-      u.spec_text.some((x) => x.custom) ? h('span', { class: 'muted' }, ' · ' + u.spec_text.filter((x) => x.custom).map((x) => x.value).join(', ')) : null),
-    h('td', { class: 'cat' }),
-    h('td', { class: 'st' }, h('span', { class: 'badge st-' + u.status }, u.status)),
-    h('td', { class: 'gap', colspan: '4' }));
-
   /* category + search text (not the status tab), shared by the list and the tab counts */
   function matchesText(i, q) {
     if (F.category && String(i.category_id) !== F.category) return false;
     if (!q) return true;
-    const hay = [...i.units.map((u) => u.asset_tag), ...i.units.flatMap((u) => u.spec_text.filter((x) => x.custom).map((x) => x.value)), i.title, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+    const hay = [i.asset_tag, i.title, i.model, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
     return q.split(/\s+/).every((w) => hay.includes(w));
   }
 
@@ -410,30 +410,24 @@ async function viewInventory(main) {
     const q = F.q.trim().toLowerCase();
     const tagHits = q ? items.filter((i) => isTagSearch(i, q)) : [];
     if (tagHits.length) return tagHits;                // an asset tag (FL-42, fl-000042) jumps straight to that item, whatever the filters say
-    return items.filter((i) => unitsShown(i).length && matchesText(i, q)).sort(SORTS[F.sort][1]);
+    return items.filter((i) => matchesStatus(i, F.status) && matchesText(i, q)).sort(SORTS[F.sort][1]);
   }
 
-  /* quick tabs: each one is just the status filter preset, with a count of items that have units in that status */
+  /* quick tabs: each one is just the status filter preset, with a count of the items in that status */
   const TABS = [['active', 'In stock'], ['acquired', 'Acquired'], ['ready', 'Ready'], ['listed', 'Listed'], ['sold', 'Sold'], ['shipped', 'Shipped'], ['removed', 'Removed'], ['all', 'All']];
   const tabBar = h('div', { class: 'tabs scroll', role: 'tablist', 'aria-label': 'Inventory view' });
   function renderTabs() {
     const q = F.q.trim().toLowerCase();
     tabBar.replaceChildren(...TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', class: F.status === key ? 'active' : '', 'aria-selected': String(F.status === key),
       onclick: () => { F.status = key; renderRows(); } },
-      label, h('span', { class: 'count' }, String(items.filter((i) => unitsWith(i, key).length && matchesText(i, q)).length)))));
+      label, h('span', { class: 'count' }, String(items.filter((i) => matchesStatus(i, key) && matchesText(i, q)).length)))));
   }
 
   function renderBulk() {
     bulk.hidden = selected.size === 0; bulk.innerHTML = '';
     if (!selected.size) return;
-    const sel = h('select', { class: 'auto', 'aria-label': 'New status' }, S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
-    bulk.append(h('b', {}, `${selected.size} selected`), 'Set status:', sel,
-      h('button', { class: 'primary', onclick: () => guard(async () => {
-        // fully sold items are skipped: their status follows their sales
-        const ids = [...selected].filter((id) => !fullySold(items.find((i) => i.id === id)));
-        for (const id of ids) await api('PATCH', `/api/items/${id}`, { status: sel.value });
-        toast(ids.length < selected.size ? `Updated ${ids.length} (sold items are skipped)` : 'Updated'); route();
-      }) }, 'Apply'),
+    bulk.append(h('b', {}, `${selected.size} selected`),
+      h('button', { class: 'primary', onclick: () => openBulkModal(items.filter((i) => selected.has(i.id))) }, icon('sliders'), 'Change…'),
       h('button', { onclick: () => { location.hash = '#/labels/' + [...selected].join(','); } }, icon('printer'), 'Print labels'),
       h('button', { onclick: () => { selected.clear(); renderRows(); } }, 'Clear'));
   }
@@ -441,6 +435,54 @@ async function viewInventory(main) {
   function priceCell(i) {
     if (fullySold(i)) return h('span', { class: 'good' }, money(i.sold_total));
     return h('span', {}, money(i.asking_price), i.units_sold > 0 ? h('div', { class: 'sub' }, `${i.units_sold} sold`) : null);
+  }
+  const thumb = (cover) => cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + cover.thumb }) : h('div', { class: 'thumb ph' }, icon('camera'));
+  const badge = (status) => h('span', { class: 'badge st-' + status }, status);
+  const daysCell = (i) => h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? '');
+  const selectCell = (label, list) => h('td', { class: 'sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + label, checked: list.every((i) => selected.has(i.id)),
+    onchange: (e) => { list.forEach((i) => e.target.checked ? selected.add(i.id) : selected.delete(i.id)); renderRows(); } }));
+
+  /* one item on its own line */
+  const itemRow = (i) => h('tr', { class: 'row', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
+    selectCell(i.title, [i]),
+    h('td', { class: 'ph' }, thumb(i.cover)),
+    h('td', { class: 'main' }, h('div', { class: 'title' }, i.title),
+      h('div', { class: 'sub' }, h('span', { class: 'tag' }, i.asset_tag), [i.condition, extraSummary(i)].filter(Boolean).map((x) => ' · ' + x), i.location ? [' · ', icon('pin'), ' ' + i.location] : null)),
+    h('td', { class: 'cat' }, i.category),
+    h('td', { class: 'st' }, badge(i.status)),
+    h('td', { class: 'qty right' }, ['active', 'all'].includes(F.status) ? i.remaining : i.quantity),
+    h('td', { class: 'cost right' }, money(i.cost)),
+    h('td', { class: 'ask right' }, priceCell(i)),
+    daysCell(i));
+
+  /* several laptops of the same model: one line that opens to show each of them */
+  function groupRows(key, list, open) {
+    const first = list[0], what = differences(list);
+    const same = (first.summary || '').split(' · ').filter((x) => x && !first.model.toLowerCase().includes(x.toLowerCase()) && list.every((i) => (i.summary || '').split(' · ').includes(x)));
+    const statuses = [...new Set(list.map((i) => i.status))];
+    const toggle = () => { open ? OPEN.delete(key) : OPEN.add(key); renderRows(); };
+    const head = h('tr', { class: 'row group', 'aria-expanded': String(open), ...clickable(toggle) },
+      selectCell('all ' + first.model, list),
+      h('td', { class: 'ph' }, thumb((list.find((i) => i.cover) || {}).cover)),
+      h('td', { class: 'main' }, h('div', { class: 'title' }, icon(open ? 'chevron-down' : 'chevron-right'), ' ' + first.model),
+        h('div', { class: 'sub' }, [`${list.length} entries`, [...new Set(list.map((i) => i.condition).filter(Boolean))].join(', '), ...same].filter(Boolean).join(' · '))),
+      h('td', { class: 'cat' }, first.category),
+      h('td', { class: 'st' }, statuses.map((s) => h('span', { class: 'badge st-' + s }, statuses.length > 1 ? `${list.filter((i) => i.status === s).length} ${s}` : s))),
+      h('td', { class: 'qty right' }, list.length),
+      h('td', { class: 'cost right' }, moneyRange(list.map((i) => i.cost))),
+      h('td', { class: 'ask right' }, moneyRange(list.map((i) => fullySold(i) ? i.sold_total : i.asking_price))),
+      daysCell(list.reduce((a, b) => (b.days_in_stock || 0) > (a.days_in_stock || 0) ? b : a)));
+    const childRow = (i) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
+      selectCell(tagAndSerial(i), [i]),
+      h('td', { class: 'gap' }),
+      h('td', { class: 'main' }, h('div', { class: 'tag' }, tagAndSerial(i)), h('div', { class: 'sub' }, [...what(i), i.location].filter(Boolean).join(' · '))),
+      h('td', { class: 'cat' }),
+      h('td', { class: 'st' }, badge(i.status)),
+      h('td', { class: 'qty right' }),
+      h('td', { class: 'cost right' }, money(i.cost)),
+      h('td', { class: 'ask right' }, priceCell(i)),
+      daysCell(i));
+    return open ? [head, ...list.map(childRow)] : [head];
   }
 
   function renderRows() {
@@ -451,26 +493,17 @@ async function viewInventory(main) {
       results.append(h('p', { class: 'muted zero' }, '0'));      // nothing here: just a 0
       return;
     }
+    const groups = new Map();                                    // same model = one group, at the place of its first item; everything else stands alone
+    list.forEach((i) => {
+      const key = i.model ? `${i.category_id} ${i.model.toLowerCase()}` : `item ${i.id}`;
+      groups.set(key, [...(groups.get(key) || []), i]);
+    });
     const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all', checked: list.every((i) => selected.has(i.id)),
       onchange: (e) => { list.forEach((i) => e.target.checked ? selected.add(i.id) : selected.delete(i.id)); renderRows(); } });
     const head = h('thead', {}, h('tr', {}, h('th', { class: 'th-sel' }, allBox), h('th', {}), h('th', {}, 'Item'), h('th', {}, 'Category'),
       h('th', {}, 'Status'), h('th', { class: 'right' }, 'Qty'), h('th', { class: 'right' }, 'Cost'), h('th', { class: 'right' }, 'Price'), h('th', { class: 'right' }, 'Days')));
-    const body = h('tbody', {}, list.flatMap((i) => [h('tr', { class: 'row', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
-      h('td', { class: 'sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + i.title, checked: selected.has(i.id),
-        onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); renderBulk(); } })),
-      h('td', { class: 'ph' }, i.cover ? h('img', { class: 'thumb', loading: 'lazy', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb ph' }, icon('camera'))),
-      h('td', { class: 'main' }, h('div', { class: 'title' }, many(i) ? h('button', { type: 'button', class: 'small toggle', 'aria-expanded': String(OPEN.has(i.id)), 'aria-label': (OPEN.has(i.id) ? 'Hide' : 'Show') + ' units of ' + i.title,
-          onclick: (e) => { e.stopPropagation(); OPEN.has(i.id) ? OPEN.delete(i.id) : OPEN.add(i.id); renderRows(); } }, icon(OPEN.has(i.id) ? 'chevron-down' : 'chevron-right')) : null, i.title),
-        h('div', { class: 'sub' }, h('span', { class: 'tag' }, i.asset_tag), i.units.length > 1 ? ` +${i.units.length - 1}` : '', [i.condition, extraSummary(i)].filter(Boolean).length ? ' · ' : '',
-          [i.condition, extraSummary(i)].filter(Boolean).join(' · '),
-          i.location ? [' · ', icon('pin'), ' ' + i.location] : null)),
-      h('td', { class: 'cat' }, i.category),
-      h('td', { class: 'st' }, ['active', 'all'].includes(F.status) ? h('span', { class: 'badge st-' + i.status }, i.status) : h('span', { class: 'badge st-' + F.status }, F.status)),
-      h('td', { class: 'qty right' }, qtyShown(i)),
-      h('td', { class: 'cost right' }, money(i.cost)),
-      h('td', { class: 'ask right' }, priceCell(i)),
-      h('td', { class: 'days right ' + (isStale(i) ? 'stale' : 'muted'), title: isStale(i) ? `In stock ${i.days_in_stock} days` : null }, i.days_in_stock ?? '')), ...(many(i) && OPEN.has(i.id) ? (unitsShown(i).length ? unitsShown(i) : i.units).map((u) => unitRow(i, u)) : [])]));
-    results.append(h('table', {}, head, body));
+    const searching = F.q.trim() !== '';                         // a search opens the groups: you are looking for one of them
+    results.append(h('table', {}, head, h('tbody', {}, [...groups].flatMap(([key, g]) => (g.length > 1 ? groupRows(key, g, searching || OPEN.has(key)) : itemRow(g[0]))))));
   }
 
   const header = pageHeader('Inventory', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item'));
@@ -484,10 +517,30 @@ async function viewInventory(main) {
   renderRows();
 }
 
+/* The same change to every selected item. Only what you fill in is changed. */
+function openBulkModal(items) {
+  const v = {};                                                  // field -> new value, only for the ones that are filled in
+  const set = (key) => (e) => { if (e.target.value === '') delete v[key]; else v[key] = e.target.value; };
+  const amount = (label, key) => field(label, h('input', { type: 'number', step: 'any', min: '0', placeholder: 'No change', oninput: set(key) }));
+  const condList = conditionList();
+  const content = h('div', {}, h('p', { class: 'muted' }, 'Fields you leave empty stay as they are.'),
+    h('div', { class: 'grid' },
+      field('Status', h('select', { onchange: set('status') }, h('option', { value: '' }, 'No change'), S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))))),
+      condList ? field('Condition', h('select', { onchange: set('condition_id') }, h('option', { value: '' }, 'No change'), sortedOptions(condList, false).map((o) => h('option', { value: o.id }, o.value)))) : null,
+      amount('Asking price (each)', 'asking_price'), amount('Lowest offer (each)', 'min_offer'), amount('Cost paid (each)', 'cost'),
+      field('Location / shelf', h('input', { type: 'text', maxlength: '300', placeholder: 'No change', oninput: set('location') }))));
+  modal(`Change ${items.length} item${items.length === 1 ? '' : 's'}`, content, [{ label: 'Apply', primary: true, run: async () => {
+    if (!Object.keys(v).length) { toast('Fill in what you want to change first', true); return false; }
+    const r = await guard(() => api('POST', '/api/items/bulk', { ids: items.map((i) => i.id), ...v }));
+    if (!r) return false;
+    toast(r.kept_status ? `Changed ${r.changed} (${r.kept_status} sold: status stays as it is)` : `Changed ${r.changed}`); route();
+  } }]);
+}
+
 /* =====================================================================
    ITEM FORM (add + edit)
    ===================================================================== */
-/* One spec field's input (dropdown, number, yes/no or text) editing `specs[f.key]`. Used by the item form and the unit page. */
+/* One spec field's input (dropdown, number, yes/no or text) editing `specs[f.key]`. */
 function specControl(f, specs) {
   const set = (v) => { if (v === '' || v === null || v === undefined) delete specs[f.key]; else specs[f.key] = v; };
   const cur = specs[f.key];
@@ -498,61 +551,17 @@ function specControl(f, specs) {
   return field(f.label, h('input', { type: 'text', maxlength: '300', value: cur ?? '', oninput: (e) => set(e.target.value) }));
 }
 
-/* ---------- one unit (asset tag): its serial and its own copy of the specs ---------- */
-async function viewUnit(main, id) {
-  const item = await api('GET', `/api/units/${id}`);
-  const unit = item.units.find((u) => u.id === id);
-  const c = S.meta.categories.find((x) => x.id === item.category_id);
-  const form = { serial: unit.serial, specs: { ...unit.specs } };
-
-  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  const specsBox = h('div', { class: 'card' });
-  function renderSpecs() {
-    specsBox.replaceChildren(h('h2', {}, `${c.name} specs`),
-      h('p', { class: 'muted' }, `Fields you leave alone follow the item "${item.title}". Change one and only ${unit.asset_tag} changes.`),
-      c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => h('div', {}, specControl(f, form.specs),
-        same(form.specs[f.key], item.specs[f.key]) ? null
-          : h('div', { class: 'sub' }, `Item: ${item.spec_text.find((x) => x.key === f.key)?.value ?? 'blank'} · `,
-            h('button', { type: 'button', class: 'small', onclick: () => {
-              if (item.specs[f.key] === undefined) delete form.specs[f.key]; else form.specs[f.key] = item.specs[f.key];
-              S.dirty = true; renderSpecs();
-            } }, 'Use item value'))))) : emptyState('This category has no fields yet.'));
-  }
-  renderSpecs();
-
-  const details = h('div', { class: 'card' }, h('h2', {}, 'Asset'),
-    h('div', { class: 'grid' },
-      field('Asset tag', h('input', { type: 'text', value: unit.asset_tag, disabled: true })),
-      field('Serial number', h('input', { type: 'text', maxlength: '300', value: form.serial, oninput: (e) => { form.serial = e.target.value; } })),
-      field('Status', h('div', {}, h('span', { class: 'badge st-' + unit.status }, unit.status))),
-      field('Item', h('a', { href: '#/item/' + item.id }, item.title))));
-
-  async function save() {
-    await guard(async () => {
-      await api('PATCH', `/api/units/${id}`, { serial: form.serial, specs: form.specs });
-      S.dirty = false; toast('Saved'); route();
-    });
-  }
-  const wrap = h('div', {}, details, specsBox);
-  wrap.addEventListener('input', () => { S.dirty = true; });
-  wrap.addEventListener('change', () => { S.dirty = true; });
-  main.append(
-    pageHeader(unit.asset_tag, { back: `#/item/${item.id}`, badge: h('a', { class: 'btn small', href: '#/labels/u' + id, title: 'Print this unit\'s label' }, icon('printer'), 'Label') }),
-    wrap, h('div', { class: 'sticky' }, h('button', { class: 'primary', onclick: save }, 'Save changes'),
-      h('a', { class: 'btn', href: '#/item/' + item.id }, 'Back to item')));
-}
-
 async function viewItem(main, id) {
   const item = id ? await api('GET', `/api/items/${id}`) : null;
   const lastCat = Number((() => { try { return localStorage.getItem('lastCategory'); } catch (e) { return null; } })());
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    rows: item.units.map((u) => ({ id: u.id, tag: u.asset_tag, sold: u.sold, status: u.status, custom: u.custom.length, serial: u.serial })), location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    serial: item.serial, location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
-    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, rows: [], location: '',
+    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
     date_acquired: today(), notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
@@ -565,7 +574,7 @@ async function viewItem(main, id) {
 
   const catSelect = h('select', { value: form.category_id, onchange: (e) => {
     form.category_id = Number(e.target.value); try { localStorage.setItem('lastCategory', form.category_id); } catch (err) { /* ignore */ }
-    renderSpecs(); syncUnits();
+    renderSpecs(); syncKind();
   } }, S.meta.categories.map((c) => h('option', { value: c.id }, c.name)));
 
   const statusSelect = soldOut
@@ -573,47 +582,23 @@ async function viewItem(main, id) {
     : h('select', { value: form.status, onchange: (e) => { form.status = e.target.value; } },
       S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))));
 
-  /* --- serials. Laptops/computers (category "track each unit"): every serial is a unit with its own asset tag, and the quantity
-         is just how many serials there are. Other categories: a plain Quantity and one optional serial. --- */
+  /* --- laptops/computers (category "one entry per piece"): no quantity. When adding, several serials make several entries. --- */
   const isTracked = () => !!(cat() && cat().track_units);
-  const serialBox = h('div', { class: 'card' });   // its own card at the bottom: serials are per unit, not shared details
-  const addSerial = (input) => {
-    const value = input.value.trim();
-    if (!value) { input.focus(); return; }
-    form.rows.push({ id: null, serial: value });
-    S.dirty = true; renderUnits(); serialBox.querySelector('.add-serial input').focus();
-  };
-  function renderUnits() {
-    if (!isTracked()) {                                                // plain quantity: one optional serial
-      if (!form.rows.length) form.rows.push({ id: null, serial: '' });
-      const row = form.rows[0];
-      serialBox.replaceChildren(h('h2', {}, 'Serial number'), h('label', { class: 'f' }, 'Optional', h('input', { type: 'text', maxlength: '300', value: row.serial, oninput: (e) => { row.serial = e.target.value; } })));
-      return;
-    }
-    const adder = h('input', { type: 'text', maxlength: '300', placeholder: 'Type or scan a serial number, then press Enter',
-      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addSerial(e.target); } } });
-    serialBox.replaceChildren(h('h2', {}, form.rows.length ? `Serial numbers (${form.rows.length} unit${form.rows.length === 1 ? '' : 's'})` : 'Serial numbers'),
-      form.rows.length ? '' : h('p', { class: 'muted' }, 'Add a serial number for each unit. Each one gets its own asset tag. With none, the item is saved as 1 unit.'),
-      form.rows.length ? h('div', { class: 'unit-wrap' }, h('table', { class: 'unit-table' },
-        h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Asset tag'), h('th', {}, 'Serial number'), h('th', {}, 'Status'), h('th', {}))),
-        h('tbody', {}, form.rows.map((r, n) => h('tr', {},
-          h('td', { class: 'muted' }, String(n + 1)),
-          h('td', {}, r.id ? [h('a', { class: 'tag', href: '#/unit/' + r.id, title: 'Open this unit: its serial and specs' }, r.tag), r.custom ? h('div', { class: 'sub' }, `${r.custom} custom spec${r.custom === 1 ? '' : 's'}`) : null] : h('span', { class: 'muted' }, 'Assigned on save')),
-          h('td', {}, h('input', { type: 'text', maxlength: '300', 'aria-label': 'Serial number for unit ' + (n + 1), placeholder: 'Serial number', value: r.serial, oninput: (e) => { r.serial = e.target.value; } })),
-          h('td', {}, r.id ? h('span', { class: 'badge st-' + r.status }, r.status) : h('span', { class: 'badge' }, 'new')),
-          h('td', { class: 'right nowrap' },
-            r.id ? h('a', { class: 'btn small', href: '#/labels/u' + r.id, 'aria-label': 'Print label for ' + r.tag, title: 'Print this unit\'s label' }, icon('printer')) : null,
-            !r.sold && form.rows.length > 1 ? h('button', { type: 'button', class: 'small', 'aria-label': 'Remove unit ' + (n + 1), title: 'Remove this unit',
-              onclick: () => { form.rows.splice(n, 1); S.dirty = true; renderUnits(); } }, icon('x')) : null)))))) : '',
-      h('div', { class: 'unit-row add-serial' }, adder, h('button', { type: 'button', onclick: () => addSerial(adder) }, icon('plus'), 'Add serial')));
+  const serialIn = item ? bind('serial', 'text', { maxlength: '300' })
+    : h('textarea', { class: 'short', placeholder: 'Type or scan. Several of the same? One serial number per line.', oninput: (e) => { form.serial = e.target.value; countSerials(); } }, form.serial);
+  const serialHint = h('span', { class: 'sub', 'aria-live': 'polite' });
+  const serialField = field('Serial number', h('div', {}, serialIn, serialHint), item ? '' : 'wide');
+  function countSerials() {                                            // new laptops: one entry per line
+    const n = serialLines(form.serial).length;
+    serialHint.textContent = !item && isTracked() && n > 1 ? `${n} entries will be added, each with its own asset tag.` : '';
   }
-  function syncUnits() {                                               // after the category changes
-    if (item && isTracked()) { while (form.rows.length < (Number(form.quantity) || 1) && form.rows.length < 500) form.rows.push({ id: null, serial: '' }); }
-    qtyField.hidden = isTracked();
-    renderUnits();
-  }
-
   const qtyField = field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1 }));
+  const each = (text) => h('span', {}, text, h('span', { class: 'each' }, ' (each)'));      // "(each)" is only there for items with a quantity
+  function syncKind() {                                                // after the category changes
+    details.classList.toggle('single', isTracked());
+    qtyField.hidden = isTracked() && Number(form.quantity) === 1;      // a quantity above 1 stays visible: it has to become 1 first
+    countSerials();
+  }
   const condList = conditionList();
   const details = h('div', { class: 'card' }, h('h2', {}, 'Details'),
     h('div', { class: 'grid' },
@@ -622,15 +607,15 @@ async function viewItem(main, id) {
       field('Category', catSelect),
       field('Status', statusSelect),
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
-      qtyField,
-      field('Cost paid (each)', bind('cost', 'number', { step: 'any', min: 0 })),
-      field('Asking price (each)', bind('asking_price', 'number', { step: 'any', min: 0 })),
-      field('Lowest offer (each)', bind('min_offer', 'number', { step: 'any', min: 0 })),
+      qtyField, serialField,
+      field(each('Cost paid'), bind('cost', 'number', { step: 'any', min: 0 })),
+      field(each('Asking price'), bind('asking_price', 'number', { step: 'any', min: 0 })),
+      field(each('Lowest offer'), bind('min_offer', 'number', { step: 'any', min: 0 })),
       field('Location / shelf', bind('location')),
       field('Date acquired', bind('date_acquired', 'date')),
       h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
 
-  syncUnits();
+  syncKind();
 
   /* --- category specific fields, rebuilt when the category changes --- */
   const specsBox = h('div', { class: 'card' });
@@ -699,24 +684,22 @@ async function viewItem(main, id) {
   async function save(another) {
     if (saving) return;
     if (!form.title.trim()) { toast('Give the item a title first', true); titleInput.focus(); return; }
-    // a category without units keeps one asset tag. Units with a serial or own specs: the server refuses. Bare tags: ask here.
-    const extra = item && !isTracked() ? item.units.slice(1) : [];
-    if (extra.length && !extra.some((u) => u.serial || u.custom.length)
-      && !(await confirmDelete(`${cat().name} keeps one asset tag per item. ${extra.map((u) => u.asset_tag).join(', ')} will be deleted, and labels already printed for them stop working.`, 'Delete the extra asset tags?'))) return;
+    const several = !item && isTracked() ? serialLines(form.serial) : [];      // the first one is this item, the others are copied from it
+    const twice = several.find((x, n) => several.findIndex((y) => y.toLowerCase() === x.toLowerCase()) !== n);
+    if (twice) { toast(`Serial number ${twice} is in the list twice`, true); return; }
     saving = true;
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
-      delete body.rows;
-      if (isTracked()) { body.units = form.rows.map((r) => ({ id: r.id, serial: r.serial })); if (!body.units.length) body.units.push({ id: null, serial: '' }); body.quantity = body.units.length; }   // each serial = a unit
-      else { const r0 = form.rows[0] || { id: null, serial: '' }; body.units = [{ id: r0.id, serial: r0.serial }]; }
+      if (!item) body.serial = isTracked() ? several[0] || '' : form.serial.trim();
       if (soldOut) delete body.status;                      // sold/shipped follow the sales
       if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
       const created = await api('POST', '/api/items', body);
       S.dirty = false;
-      let failed = '';
-      if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { failed = e.message; } }
+      const problems = [];
+      if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { problems.push('photos failed: ' + e.message); } }
+      if (several.length > 1) { try { await api('POST', `/api/items/${created.id}/copies`, { serials: several.slice(1) }); } catch (e) { problems.push('the others were not added: ' + e.message); } }
       await loadMeta();
-      if (failed) toast('Item added, but photos failed: ' + failed, true); else toast('Item added');   // one message: a second toast would replace the first
+      if (problems.length) toast('Item added, but ' + problems.join('; '), true); else toast(several.length > 1 ? `${several.length} entries added` : 'Item added');   // one message: a second toast would replace the first
       if (another) route(); else location.hash = `#/item/${created.id}`;
     });
     saving = false;
@@ -727,7 +710,7 @@ async function viewItem(main, id) {
     { back: '#/inventory', badge: item ? h('span', { class: 'row-actions' }, h('span', { class: 'badge st-' + item.status }, item.status),
       h('button', { type: 'button', class: 'small', title: 'Copy the asset tag', 'aria-label': 'Copy asset tag ' + item.asset_tag,
         onclick: async () => { if (await copyText(item.asset_tag)) toast('Copied ' + item.asset_tag); } }, icon('copy'), h('span', { class: 'tag' }, item.asset_tag)),
-      h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a QR label for every unit' }, icon('printer'), 'Labels')) : null });
+      h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a QR label' }, icon('printer'), 'Label')) : null });
   const actions = h('div', { class: 'sticky' },
     h('button', { class: 'primary', onclick: () => save(false) }, item ? 'Save changes' : 'Save item'),
     item ? null : h('button', { onclick: () => save(true) }, 'Save & add another'),
@@ -736,18 +719,47 @@ async function viewItem(main, id) {
       if (await copyText(full)) toast('Listing text copied');
       else { const ta = h('textarea', {}, full); modal('Listing text', ta); ta.select(); }
     }) }, icon('copy'), 'Copy listing text') : null,
-    item ? h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Every unit is already sold', true); } }, icon('dollar'), 'Record sale') : null,
+    item ? h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Already sold', true); } }, icon('dollar'), 'Record sale') : null,
     item ? h('span', { class: 'grow' }) : null,
     item ? h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
       await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete') : null);
 
-  const left = h('div', {}, details, specsBox, serialBox);
+  const left = h('div', {}, details, specsBox);
   // any edit in the details/specs column means "unsaved changes"
   left.addEventListener('input', () => { S.dirty = true; });
   left.addEventListener('change', () => { S.dirty = true; });
   const right = h('div', {}, photosBox);
-  if (item) { right.append(listingsCard(item), salesCard(item)); }
+  if (item) { right.append(listingsCard(item), salesCard(item)); if (isTracked()) right.append(sameModelCard(item)); }
   main.append(header, h('div', { class: 'cols' }, left, right), actions);
+}
+
+/* ---------- laptops of the same model: the others in stock or sold, and a quick way to add more ---------- */
+function sameModelCard(item) {
+  const others = item.same_model, what = differences([item, ...others]);
+  return h('div', { class: 'card' }, h('h2', {}, others.length ? `More ${item.model || 'of these'} (${others.length})` : 'More of the same?'),
+    others.length ? others.map((o) => h('div', { class: 'mini link', role: 'link', ...clickable(() => { location.hash = `#/item/${o.id}`; }) },
+      h('div', { class: 'grow' }, h('div', { class: 'tag' }, tagAndSerial(o)), h('div', { class: 'sub' }, what(o).join(' · '))),
+      h('span', { class: 'badge st-' + o.status }, o.status), h('span', {}, money(o.asking_price))))
+      : h('p', { class: 'muted' }, 'Every laptop is its own entry with its own asset tag. This copies the details, so you only type the serial numbers.'),
+    h('button', { class: 'mt', onclick: () => { if (needSaved()) openCopiesModal(item); } }, icon('copy'), 'Add more like this'));
+}
+
+const serialLines = (text) => text.split('\n').map((x) => x.trim()).filter(Boolean);
+function openCopiesModal(item) {
+  const v = { cost: item.cost ?? '', date_acquired: today(), photos: item.photos.length > 0 };
+  const box = h('textarea', { placeholder: 'One serial number per line. A scanner works too.' });
+  const content = h('div', {}, h('p', { class: 'muted' }, 'Each serial number becomes a new entry with its own asset tag. Specs, condition, prices and notes are copied from this one; change what is different afterwards.'),
+    field('Serial numbers (leave empty to add one without)', box),
+    h('div', { class: 'grid mt' },
+      field('Cost paid (each)', h('input', { type: 'number', step: 'any', min: '0', value: v.cost, oninput: (e) => { v.cost = e.target.value; } })),
+      field('Date acquired', h('input', { type: 'date', value: v.date_acquired, oninput: (e) => { v.date_acquired = e.target.value; } })),
+      item.photos.length ? h('label', { class: 'f check wide' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { v.photos = e.target.checked; } }), 'Copy the photos too') : null));
+  modal('Add more like this', content, [{ label: 'Add', primary: true, run: async () => {
+    const serials = serialLines(box.value);
+    const r = await guard(() => api('POST', `/api/items/${item.id}/copies`, { ...v, serials: serials.length ? serials : [''] }));
+    if (!r) return false;
+    toast(r.ids.length === 1 ? '1 entry added' : `${r.ids.length} entries added`); reload();
+  } }]);
 }
 
 /* One request per photo: a reverse proxy often caps the size of a single request (nginx: 1 MB), so a batch of phone photos can be "too large" while each photo alone is fine. */
@@ -801,20 +813,15 @@ function salesCard(item) {
   if (item.missing_cost) box.append(notice('No cost entered for this item, so profit is overstated. Fill in “Cost paid” above.'));
   item.sales.forEach((s) => box.append(h('div', { class: 'mini wrap' },
     h('div', { class: 'grow' }, h('div', { class: 'title' }, `${s.quantity} × ${s.platform || 'Unknown'} · ${money(s.sold_price)}`),
-      h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`),
-      tracksUnits(item) ? h('div', { class: 'sub' }, item.units.filter((u) => u.sale_id === s.id).map(unitName).join(', ')) : null),
+      h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
     h('span', { class: s.profit >= 0 ? 'good' : 'bad' }, `${money(s.profit)} profit`),
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
     h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
-      if (!needSaved() || !(await confirmDelete('Delete this sale? The units go back into stock.', 'Delete sale?'))) return;
+      if (!needSaved() || !(await confirmDelete(item.quantity === 1 ? 'Delete this sale? It goes back into stock.' : 'Delete this sale? The pieces go back into stock.', 'Delete sale?'))) return;
       await guard(() => api('DELETE', `/api/sales/${s.id}`)); toast('Sale removed'); reload(); } }, icon('trash')))));
   box.append(h('button', { class: 'primary mt', disabled: item.remaining <= 0, onclick: () => openSaleModal(item, null) }, icon('plus'), 'Record a sale'));
   return box;
 }
-
-const tracksUnits = (item) => S.meta.categories.some((c) => c.id === item.category_id && c.track_units);
-/* 'FL-000017 · 5CG0123ABC · 16GB': enough to recognise one laptop among several of the same model */
-const unitName = (u) => [u.asset_tag, u.serial, ...u.spec_text.filter((x) => x.custom).map((x) => x.value)].filter(Boolean).join(' · ');
 
 /* The sale form (new or edit) with a live fee / profit preview. */
 function openSaleModal(item, sale) {
@@ -823,13 +830,10 @@ function openSaleModal(item, sale) {
   const maxQty = item.remaining + (sale ? sale.quantity : 0);
   const startPlat = sale ? platforms.find((p) => p.id === sale.platform_id)
     : (platforms.find((p) => item.listings.some((l) => l.platform === p.name && l.active)) || platforms.find((p) => p.id === S.meta.settings.default_platform_id) || platforms[0]);
-  // Laptops: tick which ones were sold, and the number of ticks is the quantity. Nothing is ticked for you unless only one is left.
-  const units = tracksUnits(item) ? item.units.filter((u) => !u.sold || (sale && u.sale_id === sale.id)) : [];
-  const picked = new Set(units.filter((u) => (sale ? u.sale_id === sale.id : units.length === 1)).map((u) => u.id));
-  const qty0 = sale ? sale.quantity : units.length ? picked.size : Math.max(maxQty, 1);   // plain quantities default to "everything that is left"
+  const qty0 = sale ? sale.quantity : Math.max(maxQty, 1);               // new sale defaults to "everything that is left"
   const v = {
     platform_id: startPlat ? startPlat.id : '', quantity: qty0,
-    sold_price: sale ? sale.sold_price : (item.asking_price == null ? '' : round2(item.asking_price * Math.max(qty0, 1))),
+    sold_price: sale ? sale.sold_price : (item.asking_price == null ? '' : round2(item.asking_price * qty0)),
     shipping_charged: sale ? sale.shipping_charged : 0, shipping_cost: sale ? sale.shipping_cost : 0,
     fee_pct: sale ? sale.fee_pct : (startPlat ? startPlat.fee_pct : 0), fee_fixed: sale ? sale.fee_fixed : (startPlat ? startPlat.fee_fixed : 0),
     fee_amount: sale ? sale.fee_amount : 0, sold_at: sale ? sale.sold_at : today(), shipped: sale ? sale.shipped : false,
@@ -855,28 +859,22 @@ function openSaleModal(item, sale) {
   const pctIn = h('input', { type: 'number', step: 'any', min: '0', max: '100', value: v.fee_pct, oninput: driver('fee_pct') });
   const fixIn = h('input', { type: 'number', step: 'any', min: '0', value: v.fee_fixed, oninput: driver('fee_fixed') });
   const priceIn = h('input', { type: 'number', step: 'any', min: '0', value: v.sold_price, oninput: driver('sold_price') });
-  const setQty = (n) => {
-    v.quantity = n;
-    if (!priceTouched && item.asking_price != null) { v.sold_price = round2(item.asking_price * Math.max(num(n), 1)); priceIn.value = v.sold_price; manualFee = false; }
+  const qtyIn = h('input', { type: 'number', min: '1', max: String(maxQty), step: '1', value: v.quantity, oninput: (e) => {
+    v.quantity = e.target.value;
+    if (!priceTouched && item.asking_price != null) { v.sold_price = round2(item.asking_price * num(v.quantity)); priceIn.value = v.sold_price; manualFee = false; }
     recalc();
-  };
-  const qtyIn = h('input', { type: 'number', min: '1', max: String(maxQty), step: '1', value: v.quantity, oninput: (e) => setQty(e.target.value) });
-  const unitPicker = h('div', { class: 'unit-pick wide', role: 'group', 'aria-label': 'Which units were sold' }, h('div', { class: 'sub' }, 'Which ones did you sell?'),
-    units.map((u) => h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: picked.has(u.id), onchange: (e) => {
-      if (e.target.checked) picked.add(u.id); else picked.delete(u.id);
-      setQty(picked.size);
-    } }), unitName(u))));
+  } });
   const platSel = h('select', { value: v.platform_id, onchange: (e) => {
     v.platform_id = Number(e.target.value); const p = platforms.find((x) => x.id === v.platform_id);
     if (p) { v.fee_pct = p.fee_pct; v.fee_fixed = p.fee_fixed; pctIn.value = p.fee_pct; fixIn.value = p.fee_fixed; manualFee = false; recalc(); }
   } }, platforms.map((p) => h('option', { value: p.id }, p.name)));
 
   const content = h('div', {},
-    h('div', { class: 'muted mb' }, `${item.title} — ${maxQty} unit${maxQty === 1 ? '' : 's'} available to sell`),
+    h('div', { class: 'muted mb' }, item.quantity === 1 ? `${item.title} — ${tagAndSerial(item)}` : `${item.title} — ${maxQty} available to sell`),
     h('div', { class: 'grid' },
       h('label', { class: 'f' }, 'Platform', platSel),
-      units.length ? unitPicker : h('label', { class: 'f' }, `Units sold (max ${maxQty})`, qtyIn),
-      h('label', { class: 'f' }, 'Sold price (total for these units)', priceIn),
+      item.quantity === 1 ? null : h('label', { class: 'f' }, `How many sold (max ${maxQty})`, qtyIn),
+      h('label', { class: 'f' }, item.quantity === 1 ? 'Sold price' : 'Sold price (total for these)', priceIn),
       numIn('shipping_charged', 'Shipping paid by buyer'), numIn('shipping_cost', 'Your shipping cost (label)'),
       h('label', { class: 'f' }, 'Fee %', pctIn), h('label', { class: 'f' }, 'Fixed fee', fixIn),
       h('label', { class: 'f' }, 'Fee total (auto, editable)', feeIn),
@@ -887,8 +885,7 @@ function openSaleModal(item, sale) {
     item.cost == null ? notice('This item has no cost, so the profit shown ignores what you paid.') : null);
 
   modal(sale ? 'Edit sale' : 'Record a sale', content, [{ label: 'Save sale', primary: true, run: async () => {
-    if (units.length && !picked.size) { toast('Tick which unit you sold first', true); return false; }
-    const body = { platform_id: v.platform_id || null, quantity: Number(v.quantity), unit_ids: units.length ? [...picked] : null, sold_price: v.sold_price, shipping_charged: v.shipping_charged,
+    const body = { platform_id: v.platform_id || null, quantity: Number(v.quantity), sold_price: v.sold_price, shipping_charged: v.shipping_charged,
       shipping_cost: v.shipping_cost, fee_pct: v.fee_pct, fee_fixed: v.fee_fixed, fee_amount: manualFee ? v.fee_amount : null,
       sold_at: v.sold_at, shipped: v.shipped };
     const r = await guard(() => sale ? api('PUT', `/api/sales/${sale.id}`, body) : api('POST', `/api/items/${item.id}/sales`, body));

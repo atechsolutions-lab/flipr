@@ -1,60 +1,152 @@
-"""Every unit of an item has its own asset tag, serial and sale."""
+"""One laptop = one entry: own tag, serial, price, specs and sale. Also how databases with several units per item are converted (v10)."""
+import json
 import sqlite3
 
 import db
 
 
-def test_quantity_makes_one_unit_per_piece_with_own_tags_and_serials(make_item):
-    item = make_item(quantity=3, serial="SN-A\nSN-B\nSN-C")
-    units = item["units"]
-    assert len(units) == 3
-    assert len({u["asset_tag"] for u in units}) == 3
-    assert [u["serial"] for u in units] == ["SN-A", "SN-B", "SN-C"]
-    assert item["asset_tag"] == units[0]["asset_tag"]
+def _category(client, name, own_entry):
+    return client.post("/api/categories", json={"name": name, "track_units": own_entry}).json()["id"]
 
 
-def test_every_unit_tag_finds_the_item(client, make_item):
-    item = make_item(quantity=2)
-    for u in item["units"]:
-        assert client.get(f"/api/tag/{u['asset_tag']}").json() == {"id": item["id"], "unit_id": u["id"], "tracked": True}
+def _options(client, laptop, label, *values):
+    """The field's key and the ids of these choices, e.g. RAM: "16GB", "32GB"."""
+    field = next(f for f in laptop["fields"] if f["label"] == label)
+    options = next(x for x in client.get("/api/meta").json()["lists"] if x["id"] == field["list_id"])["options"]
+    return (field["key"], *(next(o["id"] for o in options if o["value"] == v) for v in values))
 
 
-def test_edit_serials_and_grow_and_shrink(client, make_item):
-    item = make_item(quantity=2)
-    first, second = item["units"]
-    r = client.patch(f"/api/items/{item['id']}", json={"quantity": 3, "units": [
-        {"id": first["id"], "serial": "ONE"}, {"id": second["id"], "serial": "TWO"}, {"serial": "THREE"}]}).json()
-    assert [u["serial"] for u in r["units"]] == ["ONE", "TWO", "THREE"]
-    assert [u["asset_tag"] for u in r["units"][:2]] == [first["asset_tag"], second["asset_tag"]]
-    r = client.patch(f"/api/items/{item['id']}", json={"quantity": 1}).json()
-    assert [u["serial"] for u in r["units"]] == ["ONE"]
+def _get(client, item_id):
+    return client.get(f"/api/items/{item_id}").json()
 
 
-def test_sale_takes_units_and_deleting_it_frees_them(client, make_item):
-    item = make_item(quantity=3)
-    sale = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 2, "sold_price": 100}).json()
-    assert [u["sold"] for u in sale["units"]] == [True, True, False]
-    sid = sale["sales"][0]["id"]
-    freed = client.delete(f"/api/sales/{sid}").json()
-    assert [u["sold"] for u in freed["units"]] == [False, False, False]
+# ---------------------------------------------------------------- the quantity rule
+def test_a_laptop_is_always_one_piece_and_ram_has_a_quantity(client, laptop, ram, make_item):
+    item = make_item(serial="  SN-1 ")
+    assert (item["serial"], item["quantity"]) == ("SN-1", 1) and "units" not in item
+    r = client.post("/api/items", json={"title": "Two", "category_id": laptop["id"], "quantity": 2})
+    assert r.status_code == 400 and "Add more like this" in r.json()["detail"]
+    assert client.patch(f"/api/items/{item['id']}", json={"quantity": 2}).status_code == 400
+    lot = make_item(category_id=ram["id"], quantity=50)
+    sold = client.post(f"/api/items/{lot['id']}/sales", json={"quantity": 10, "sold_price": 100}).json()
+    assert sold["remaining"] == 40 and client.patch(f"/api/items/{lot['id']}", json={"quantity": 60}).json()["remaining"] == 50
 
 
-def test_shrinking_keeps_sold_units_and_drops_free_ones(client, make_item):
-    item = make_item(quantity=2)
-    client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 50})
-    r = client.patch(f"/api/items/{item['id']}", json={"quantity": 1}).json()
-    assert len(r["units"]) == 1 and r["units"][0]["sold"]
-    assert r["asset_tag"] == r["units"][0]["asset_tag"]
+def test_a_quantity_item_cannot_become_a_laptop_until_its_quantity_is_one(client, laptop, make_item):
+    lot = make_item(quantity=3)
+    assert client.patch(f"/api/items/{lot['id']}", json={"category_id": laptop["id"]}).status_code == 400
+    moved = client.patch(f"/api/items/{lot['id']}", json={"category_id": laptop["id"], "quantity": 1})
+    assert moved.status_code == 200 and moved.json()["quantity"] == 1
 
 
-def test_tags_are_never_reused(client, make_item):
-    item = make_item(quantity=2)
-    gone = item["units"][1]["asset_tag"]
-    client.patch(f"/api/items/{item['id']}", json={"quantity": 1})
-    again = client.patch(f"/api/items/{item['id']}", json={"quantity": 2}).json()
-    assert again["units"][1]["asset_tag"] != gone
+def test_switching_a_category_never_loses_anything(client):
+    cat = _category(client, "Switch test", False)
+    lot = client.post("/api/items", json={"title": "Trays", "category_id": cat, "quantity": 3, "serial": "KEEP"}).json()
+    r = client.patch(f"/api/categories/{cat}", json={"track_units": True, "name": "Renamed"})
+    assert r.status_code == 409 and "Trays" in r.json()["detail"]
+    assert _get(client, lot["id"])["category"] == "Switch test"                          # refused = nothing changed at all
+    client.patch(f"/api/items/{lot['id']}", json={"quantity": 1})
+    for on in (True, False):
+        assert client.patch(f"/api/categories/{cat}", json={"track_units": on}).status_code == 200
+        now = _get(client, lot["id"])
+        assert (now["serial"], now["asset_tag"]) == ("KEEP", lot["asset_tag"])
 
 
+# ---------------------------------------------------------------- "Add more like this"
+def test_copies_share_the_details_but_have_their_own_tag_and_serial(client, laptop, make_item):
+    key, gb16 = _options(client, laptop, "RAM", "16GB")
+    src = make_item(title="Copy me", serial="CP-0", specs={key: gb16}, status="ready", location="Shelf 2", notes="clean", cost=100)
+    r = client.post(f"/api/items/{src['id']}/copies", json={"serials": ["CP-1", " CP-2 ", ""], "cost": 90, "date_acquired": "2026-12-01"})
+    assert r.status_code == 200, r.text
+    made = [_get(client, i) for i in r.json()["ids"]]
+    assert [i["serial"] for i in made] == ["CP-1", "CP-2", ""] and len({i["asset_tag"] for i in [src, *made]}) == 4
+    for i in made:
+        assert (i["title"], i["specs"], i["status"], i["location"], i["notes"], i["asking_price"]) == ("Copy me", src["specs"], "ready", "Shelf 2", "clean", 200)
+        assert (i["cost"], i["date_acquired"], i["quantity"], i["sales"], i["listings"]) == (90, "2026-12-01", 1, [], [])
+    client.patch(f"/api/items/{made[0]['id']}", json={"asking_price": 150})              # each one stands on its own afterwards
+    assert _get(client, src["id"])["asking_price"] == 200
+
+
+def test_copies_of_a_sold_laptop_are_in_stock(client, make_item):
+    src = make_item(serial="SOLD-1")
+    client.post(f"/api/items/{src['id']}/sales", json={"quantity": 1, "sold_price": 100, "shipped": True})
+    new = client.post(f"/api/items/{src['id']}/copies", json={"serials": ["FRESH-1"]}).json()["ids"][0]
+    assert _get(client, new)["status"] == "acquired" and _get(client, new)["remaining"] == 1
+
+
+def test_copies_refuse_a_serial_that_is_there_already(client, make_item):
+    src = make_item(serial="Dupe-9")
+    before = len(client.get("/api/items").json())
+    url = f"/api/items/{src['id']}/copies"
+    twice = client.post(url, json={"serials": ["Nw-1", "nW-1"]})
+    assert twice.status_code == 400 and "Nw-1 is in the list twice" in twice.json()["detail"]
+    there = client.post(url, json={"serials": ["OK-1", "dupe-9"]})
+    assert there.status_code == 409 and src["asset_tag"] in there.json()["detail"]
+    assert client.post(url, json={"serials": []}).status_code == 422
+    assert client.post(f"/api/items/{make_item(quantity=5)['id']}/copies", json={"serials": ["x"]}).status_code == 400
+    assert len(client.get("/api/items").json()) == before + 1                            # only the RAM item made for this test
+
+
+def _photo(client, item_id):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "navy").save(buf, "PNG")
+    r = client.post(f"/api/items/{item_id}/photos", files={"files": ("a.png", buf.getvalue(), "image/png")})
+    assert r.status_code == 200, r.text
+    return _get(client, item_id)["photos"][0]
+
+
+def test_a_shared_photo_stays_until_the_last_item_lets_go(client, make_item):
+    src = make_item(serial="PH-0")
+    photo = _photo(client, src["id"])
+    a, b = client.post(f"/api/items/{src['id']}/copies", json={"serials": ["PH-1", "PH-2"]}).json()["ids"]
+    bare = client.post(f"/api/items/{src['id']}/copies", json={"serials": ["PH-3"], "photos": False}).json()["ids"][0]
+    assert _get(client, bare)["photos"] == [] and _get(client, a)["photos"][0]["filename"] == photo["filename"]
+    there = lambda: client.get(f"/photos/{photo['filename']}").status_code == 200 and client.get(f"/photos/{photo['thumb']}").status_code == 200
+    assert client.delete(f"/api/photos/{photo['id']}").status_code == 200 and there()    # removed from the first item only
+    assert client.delete(f"/api/items/{a}").status_code == 200 and there()
+    assert client.delete(f"/api/items/{b}").status_code == 200 and not there()           # nobody shows it any more
+
+
+# ---------------------------------------------------------------- change several at once
+def test_bulk_changes_only_the_given_fields(client, make_item):
+    a, b = make_item(serial="B-1", location="Old"), make_item(serial="B-2", cost=55)
+    r = client.post("/api/items/bulk", json={"ids": [a["id"], b["id"], a["id"]], "asking_price": 175.5, "status": "listed"})
+    assert r.json() == {"changed": 2, "kept_status": 0}
+    a2, b2 = _get(client, a["id"]), _get(client, b["id"])
+    assert (a2["asking_price"], a2["status"], a2["location"], a2["cost"], a2["serial"]) == (175.5, "listed", "Old", 100, "B-1")
+    assert (b2["asking_price"], b2["status"], b2["cost"]) == (175.5, "listed", 55)
+
+
+def test_bulk_is_all_or_nothing_and_leaves_sold_status_alone(client, make_item):
+    a, b = make_item(), make_item()
+    client.post(f"/api/items/{b['id']}/sales", json={"quantity": 1, "sold_price": 100})
+    r = client.post("/api/items/bulk", json={"ids": [a["id"], b["id"]], "status": "ready", "location": "Shelf 9"})
+    assert r.json() == {"changed": 2, "kept_status": 1}
+    assert (_get(client, b["id"])["status"], _get(client, b["id"])["location"]) == ("sold", "Shelf 9")
+    assert client.post("/api/items/bulk", json={"ids": [a["id"], 999999], "location": "Gone"}).status_code == 404
+    assert _get(client, a["id"])["location"] == "Shelf 9"
+    assert client.post("/api/items/bulk", json={"ids": [a["id"]]}).status_code == 400
+    assert client.post("/api/items/bulk", json={"ids": [], "location": "x"}).status_code == 422
+    assert client.post("/api/items/bulk", json={"ids": [a["id"]], "status": "sold"}).status_code == 400
+
+
+# ---------------------------------------------------------------- laptops of the same model
+def test_same_model_lists_the_others_with_their_differences(client, laptop, make_item):
+    key, gb16, gb32 = _options(client, laptop, "RAM", "16GB", "32GB")
+    brand, hp = _options(client, laptop, "Brand", "HP")
+    model = next(f["key"] for f in laptop["fields"] if f["label"] == "Model")
+    a = make_item(serial="M-1", specs={brand: hp, model: "ZZBook 14", key: gb16})
+    b = make_item(serial="M-2", specs={brand: hp, model: "zzbook 14", key: gb32})        # typed differently, still the same model
+    make_item(serial="M-3", specs={brand: hp, model: "ZZBook 15"})
+    got = _get(client, a["id"])
+    assert got["model"] == "HP ZZBook 14" and [x["id"] for x in got["same_model"]] == [b["id"]]
+    assert {"label": "RAM", "value": "32GB"}.items() <= next(s for s in got["same_model"][0]["spec_text"] if s["label"] == "RAM").items()
+    assert _get(client, make_item()["id"])["same_model"] == []                           # no model filled in: nothing to group on
+
+
+# ---------------------------------------------------------------- old databases
 def test_migration_v6_to_v7_builds_units(tmp_path):
     path = tmp_path / "old.db"
     conn = sqlite3.connect(path)
@@ -72,47 +164,6 @@ def test_migration_v6_to_v7_builds_units(tmp_path):
     conn.close()
 
 
-def test_unit_status_follows_sale_and_shipping(client, make_item):
-    item = make_item(quantity=3, status="listed")
-    sale = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 50, "shipped": True}).json()
-    sale = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 50}).json()
-    assert [u["status"] for u in sale["units"]] == ["shipped", "sold", "listed"]
-
-
-def _category(client, name, track):
-    return client.post("/api/categories", json={"name": name, "track_units": track}).json()["id"]
-
-
-def test_tracked_category_serials_set_the_quantity(client, laptop):
-    r = client.post("/api/items", json={"title": "Fleet", "category_id": laptop["id"], "serial": "A\nB\nC"}).json()
-    assert r["quantity"] == 3 and [u["serial"] for u in r["units"]] == ["A", "B", "C"]
-    # drop the middle serial: quantity follows, the right unit goes
-    b = r["units"][1]["id"]
-    kept = [{"id": u["id"], "serial": u["serial"]} for u in r["units"] if u["id"] != b]
-    r2 = client.patch(f"/api/items/{r['id']}", json={"units": kept + [{"serial": "D"}]}).json()
-    assert r2["quantity"] == 3 and [u["serial"] for u in r2["units"]] == ["A", "C", "D"]
-
-
-def test_untracked_category_is_just_a_quantity(client):
-    cat = _category(client, "Bulk RAM test", False)
-    r = client.post("/api/items", json={"title": "DDR4", "category_id": cat, "quantity": 50}).json()
-    assert r["quantity"] == 50 and len(r["units"]) == 1
-    sold = client.post(f"/api/items/{r['id']}/sales", json={"quantity": 10, "sold_price": 100}).json()
-    assert sold["remaining"] == 40 and len(sold["units"]) == 1 and not sold["units"][0]["sold"]
-    more = client.patch(f"/api/items/{r['id']}", json={"quantity": 60}).json()
-    assert len(more["units"]) == 1
-
-
-def test_switching_a_category_to_tracked_and_back(client):
-    cat = _category(client, "Switch test", False)
-    r = client.post("/api/items", json={"title": "Thing", "category_id": cat, "quantity": 3}).json()
-    assert len(r["units"]) == 1
-    client.patch(f"/api/categories/{cat}", json={"track_units": True})
-    assert len(client.get(f"/api/items/{r['id']}").json()["units"]) == 3
-    client.patch(f"/api/categories/{cat}", json={"track_units": False})
-    assert len(client.get(f"/api/items/{r['id']}").json()["units"]) == 1
-
-
 def test_migration_v7_to_v8_collapses_untracked_units():
     conn = sqlite3.connect(":memory:")
     conn.executescript("""
@@ -128,42 +179,6 @@ def test_migration_v7_to_v8_collapses_untracked_units():
     assert conn.execute("SELECT item_id, asset_tag, sale_id FROM units ORDER BY id").fetchall() == [(1, "FL-000001", None), (1, "FL-000002", None), (2, "FL-000004", None)]
 
 
-def _ram_setup(client, laptop):
-    ram = next(f for f in laptop["fields"] if f["label"] == "RAM")
-    lst = next(l for l in client.get("/api/meta").json()["lists"] if l["id"] == ram["list_id"])
-    opt = {o["value"]: o["id"] for o in lst["options"]}
-    return ram["key"], opt["16GB"], opt["32GB"]
-
-
-def test_unit_specs_override_only_what_differs(client, laptop, make_item):
-    key, gb16, gb32 = _ram_setup(client, laptop)
-    item = make_item(quantity=2, specs={key: gb32}, serial="A\nB")
-    a, b = item["units"]
-    # unit A is really a 16GB machine
-    r = client.patch(f"/api/units/{a['id']}", json={"specs": {**item["specs"], key: gb16}}).json()
-    ua, ub = r["units"]
-    assert ua["specs"][key] == gb16 and ua["custom"] == [key]
-    assert ub["specs"][key] == gb32 and ub["custom"] == []
-    assert r["specs"][key] == gb32                       # the item itself is untouched
-    # the rest keeps following the item: change the item and B follows, A keeps its own
-    gb_other = next(o["id"] for o in next(l for l in client.get("/api/meta").json()["lists"] if l["name"] == "RAM size")["options"] if o["value"] == "8GB")
-    r = client.patch(f"/api/items/{item['id']}", json={"specs": {key: gb_other}}).json()
-    assert r["units"][0]["specs"][key] == gb16 and r["units"][1]["specs"][key] == gb_other
-    # putting the unit back to the item's value drops the override
-    r = client.patch(f"/api/units/{a['id']}", json={"specs": {key: gb_other}}).json()
-    assert r["units"][0]["custom"] == []
-
-
-def test_unit_can_blank_a_spec_and_edit_its_serial(client, laptop, make_item):
-    key, gb16, gb32 = _ram_setup(client, laptop)
-    item = make_item(specs={key: gb32})
-    u = item["units"][0]
-    r = client.patch(f"/api/units/{u['id']}", json={"serial": "NEW-SN", "specs": {}}).json()
-    assert r["units"][0]["serial"] == "NEW-SN" and key not in r["units"][0]["specs"] and r["units"][0]["custom"] == [key]
-    assert client.get(f"/api/units/{u['id']}").json()["id"] == item["id"]
-    assert client.patch("/api/units/999999", json={"serial": "x"}).status_code == 404
-
-
 def test_migration_v8_to_v9_adds_unit_specs():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE units (id INTEGER PRIMARY KEY, item_id INTEGER)")
@@ -171,108 +186,80 @@ def test_migration_v8_to_v9_adds_unit_specs():
     db.migrate_v8_to_v9(conn)
     assert conn.execute("SELECT specs FROM units").fetchone() == ("{}",)
 
-
-# ---------------------------------------------------------------- units that hold data are never dropped silently
-def test_tracking_cannot_be_turned_off_while_units_hold_serials(client):
-    cat = _category(client, "Fleet laptops", True)
-    item = client.post("/api/items", json={"title": "Fleet", "category_id": cat, "serial": "A\nB\nC"}).json()
-    r = client.patch(f"/api/categories/{cat}", json={"track_units": False, "name": "Renamed"})
-    assert r.status_code == 409 and "Fleet" in r.json()["detail"]
-    now = client.get(f"/api/items/{item['id']}").json()
-    assert now["units"] == item["units"] and now["category"] == "Fleet laptops"          # nothing changed at all
-
-
-def test_item_with_serials_cannot_move_to_a_category_without_units(client, make_item):
-    bulk = _category(client, "Bulk parts", False)
-    item = make_item(serial="A\nB")
-    first = item["units"][0]
-    r = client.patch(f"/api/items/{item['id']}", json={"category_id": bulk, "units": [{"id": first["id"], "serial": "A"}]})
-    assert r.status_code == 409
-    assert client.get(f"/api/items/{item['id']}").json()["units"] == item["units"]
-    single = make_item(serial="ONLY")                                                     # one unit: nothing to lose, so it may move
-    moved = client.patch(f"/api/items/{single['id']}", json={"category_id": bulk})
-    assert moved.status_code == 200 and moved.json()["units"][0]["serial"] == "ONLY"
-
-
-def test_unit_with_own_specs_also_blocks_the_switch(client, laptop, make_item):
-    key, gb16, gb32 = _ram_setup(client, laptop)
-    item = make_item(quantity=2, specs={key: gb32})
-    client.patch(f"/api/units/{item['units'][1]['id']}", json={"specs": {key: gb16}})
-    bulk = _category(client, "Bulk parts 2", False)
-    assert client.patch(f"/api/items/{item['id']}", json={"category_id": bulk}).status_code == 409
+V9 = """
+    CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, track_units INTEGER);
+    CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT, category_id INTEGER, status TEXT, quantity INTEGER, serial TEXT, asset_tag TEXT, cost_cents INTEGER, specs TEXT);
+    CREATE UNIQUE INDEX idx_items_asset_tag ON items(asset_tag COLLATE NOCASE);
+    CREATE TABLE units (id INTEGER PRIMARY KEY, item_id INTEGER, asset_tag TEXT, serial TEXT, sale_id INTEGER, specs TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE listings (id INTEGER PRIMARY KEY, item_id INTEGER, url TEXT, active INTEGER);
+    CREATE TABLE photos (id INTEGER PRIMARY KEY, item_id INTEGER, filename TEXT, thumb TEXT, sort INTEGER, is_cover INTEGER);
+    CREATE TABLE sales (id INTEGER PRIMARY KEY, item_id INTEGER, quantity INTEGER, shipped INTEGER, sold_price_cents INTEGER, shipping_charged_cents INTEGER,
+                        shipping_cost_cents INTEGER, fee_fixed_cents INTEGER, fee_amount_cents INTEGER);
+    INSERT INTO categories VALUES (1, 'Laptop', 1), (2, 'RAM', 0);
+    INSERT INTO items VALUES (1, 'EliteBook', 1, 'listed', 4, 'A', 'FL-000001', 20000, '{"ram": 7, "ssd": 5, "color": 3}'),
+                             (2, 'DDR4', 2, 'ready', 50, 'LOT', 'FL-000005', 500, '{"ram": 7}'),
+                             (3, 'Single', 1, 'ready', 1, 'Z', 'FL-000006', NULL, '{}');
+    INSERT INTO units VALUES (1, 1, 'FL-000001', 'A', NULL, '{}'), (2, 1, 'FL-000002', 'B', 1, '{"ram": 8, "color": null}'),
+                             (3, 1, 'FL-000003', NULL, 1, '{}'), (4, 1, 'FL-000004', 'D', 2, '{}'),
+                             (5, 2, 'FL-000005', 'LOT', NULL, '{}'), (6, 3, 'FL-000006', 'Z', NULL, '{}');
+    INSERT INTO listings VALUES (1, 1, 'https://ebay.ca/x', 1);
+    INSERT INTO photos VALUES (1, 1, 'p.jpg', 'p_t.jpg', 0, 1);
+    INSERT INTO sales VALUES (1, 1, 2, 0, 30001, 1500, 999, 30, 3901), (2, 1, 1, 1, 14000, 0, 0, 0, 0), (3, 2, 10, 0, 9000, 0, 0, 0, 0);
+"""
 
 
-# ---------------------------------------------------------------- a sale takes the units you picked
-def _sell(client, item, *serials, **kw):
-    ids = [u["id"] for u in item["units"] if u["serial"] in serials]
-    return client.post(f"/api/items/{item['id']}/sales", json={"quantity": len(serials), "sold_price": 100, "unit_ids": ids, **kw})
+def _v9(extra=""):
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(V9 + extra)
+    return conn
 
 
-def _sold(item):
-    return [u["serial"] for u in item["units"] if u["sold"]]
+def test_migration_v10_makes_one_item_per_laptop():
+    conn = _v9()
+    db.migrate_v9_to_v10(conn)
+    items = {r["asset_tag"]: dict(r) for r in conn.execute("SELECT * FROM items")}
+    assert {t: (i["serial"], i["quantity"], i["status"], i["cost_cents"]) for t, i in items.items()} == {
+        "FL-000001": ("A", 1, "listed", 20000), "FL-000002": ("B", 1, "sold", 20000), "FL-000003": (None, 1, "sold", 20000),
+        "FL-000004": ("D", 1, "shipped", 20000), "FL-000005": ("LOT", 50, "ready", 500), "FL-000006": ("Z", 1, "ready", None)}
+    specs = {t: json.loads(i["specs"]) for t, i in items.items()}
+    assert specs["FL-000001"] == {"ram": 7, "ssd": 5, "color": 3}
+    assert specs["FL-000002"] == {"ram": 8, "ssd": 5}                                    # its own RAM, and the colour was blanked on this one
+    assert items["FL-000001"]["id"] == 1                                                 # old links to the item still open its first laptop
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='units'").fetchone()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
-def test_sale_takes_the_picked_unit(client, make_item):
-    item = make_item(serial="A\nB\nC")
-    r = _sell(client, item, "B")
-    assert r.status_code == 200 and _sold(r.json()) == ["B"]
-    r = _sell(client, r.json(), "C")
-    assert _sold(r.json()) == ["B", "C"]
+def test_migration_v10_splits_a_sale_without_losing_a_cent():
+    conn = _v9()
+    money = "SUM(sold_price_cents), SUM(shipping_charged_cents), SUM(shipping_cost_cents), SUM(fee_fixed_cents), SUM(fee_amount_cents), SUM(quantity)"
+    before = conn.execute(f"SELECT {money} FROM sales").fetchone()
+    db.migrate_v9_to_v10(conn)
+    assert tuple(conn.execute(f"SELECT {money} FROM sales").fetchone()) == tuple(before)
+    sold = {r["asset_tag"]: (r["quantity"], r["sold_price_cents"]) for r in conn.execute("SELECT i.asset_tag, s.* FROM sales s JOIN items i ON i.id = s.item_id")}
+    assert sold == {"FL-000002": (1, 15001), "FL-000003": (1, 15000), "FL-000004": (1, 14000), "FL-000005": (10, 9000)}
 
 
-def test_editing_a_sale_can_correct_the_unit(client, make_item):
-    item = _sell(client, make_item(serial="A\nB\nC"), "A").json()
-    sale = item["sales"][0]
-    unit = {u["serial"]: u for u in item["units"]}
-    r = client.put(f"/api/sales/{sale['id']}", json={"quantity": 1, "sold_price": 100, "unit_ids": [unit["C"]["id"]]}).json()
-    assert _sold(r) == ["C"] and r["remaining"] == 2
-    r = client.put(f"/api/sales/{sale['id']}", json={"quantity": 1, "sold_price": 120}).json()   # no units sent: they stay as they are
-    assert _sold(r) == ["C"]
+def test_migration_v10_copies_photos_and_listings():
+    conn = _v9()
+    db.migrate_v9_to_v10(conn)
+    tag = "SELECT i.asset_tag, {} FROM {} x JOIN items i ON i.id = x.item_id"
+    assert {r[0]: r[1] for r in conn.execute(tag.format("x.filename", "photos"))} == {f"FL-00000{n}": "p.jpg" for n in (1, 2, 3, 4)}
+    assert {r[0]: r[1] for r in conn.execute(tag.format("x.active", "listings"))} == {
+        "FL-000001": 1, "FL-000002": 0, "FL-000003": 0, "FL-000004": 0}                  # a sold laptop is not for sale any more
 
 
-def test_sale_refuses_units_that_do_not_fit(client, make_item):
-    item = _sell(client, make_item(serial="A\nB"), "A").json()
-    a, b = item["units"]
-    other = make_item(serial="X")["units"][0]
-    url = f"/api/items/{item['id']}/sales"
-    for ids in ([a["id"]], [other["id"]], [], [b["id"], a["id"]]):                       # already sold, someone else's, none, too many
-        assert client.post(url, json={"quantity": 1, "sold_price": 5, "unit_ids": ids}).status_code == 400, ids
-    after = client.get(f"/api/items/{item['id']}").json()
-    assert len(after["sales"]) == 1 and _sold(after) == ["A"]                            # a refused sale leaves nothing behind
+def test_migration_v10_changes_nothing_when_it_fails():
+    conn = _v9("INSERT INTO units VALUES (7, 3, 'FL-000001', 'CLASH', NULL, '{}');")     # the same tag twice: this must not end half converted
+    try:
+        db.migrate_v9_to_v10(conn)
+        raise AssertionError("the clash was not noticed")
+    except sqlite3.IntegrityError:
+        pass
+    assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 3 and conn.execute("SELECT COUNT(*) FROM units").fetchone()[0] == 7
 
 
-# ---------------------------------------------------------------- lists and fields know about per-unit specs
-def test_option_used_by_one_unit_counts_as_used_and_survives_a_merge(client, laptop, make_item):
-    key, gb16, gb32 = _ram_setup(client, laptop)
-    list_id = next(f["list_id"] for f in laptop["fields"] if f["key"] == key)
-    odd = client.post(f"/api/lists/{list_id}/options", json={"value": "24 GB odd"}).json()["id"]
-    item = make_item(quantity=2, specs={key: gb32}, serial="A\nB")
-    b = item["units"][1]["id"]
-    client.patch(f"/api/units/{b}", json={"specs": {**item["specs"], key: odd}})
-    assert client.get("/api/options/usage").json()[str(odd)] == 1
-    assert client.delete(f"/api/options/{odd}").status_code == 409
-    assert client.post(f"/api/options/{odd}/merge", json={"into_id": gb16}).status_code == 200
-    unit = client.get(f"/api/items/{item['id']}").json()["units"][1]
-    assert unit["specs"][key] == gb16 and unit["custom"] == [key]
-
-
-def test_merging_into_the_items_own_value_drops_the_override(client, laptop, make_item):
-    key, gb16, gb32 = _ram_setup(client, laptop)
-    list_id = next(f["list_id"] for f in laptop["fields"] if f["key"] == key)
-    twin = client.post(f"/api/lists/{list_id}/options", json={"value": "32 GB twin"}).json()["id"]
-    item = make_item(quantity=2, specs={key: gb32})
-    client.patch(f"/api/units/{item['units'][0]['id']}", json={"specs": {key: twin}})
-    client.post(f"/api/options/{twin}/merge", json={"into_id": gb32})
-    unit = client.get(f"/api/items/{item['id']}").json()["units"][0]
-    assert unit["specs"][key] == gb32 and unit["custom"] == []
-
-
-def test_hiding_a_field_clears_per_unit_values_too(client, laptop, make_item):
-    field = client.post("/api/fields", json={"label": "Unit only note", "type": "text", "category_ids": [laptop["id"]]}).json()
-    item = make_item(quantity=2)
-    client.patch(f"/api/units/{item['units'][0]['id']}", json={"specs": {field["key"]: "scratch on lid"}})
-    assert client.get(f"/api/fields/{field['id']}/usage").json() == {"items": 1}         # so the app asks before hiding it
-    client.delete(f"/api/categories/{laptop['id']}/fields/{field['id']}")
-    client.put(f"/api/categories/{laptop['id']}/fields/{field['id']}", json={})
-    assert client.get(f"/api/items/{item['id']}").json()["units"][0]["custom"] == []     # the old value does not come back
-    client.delete(f"/api/fields/{field['id']}")
+def test_share_adds_up_to_the_total():
+    for total in (0, 1, 100, 10001, -5):
+        for parts in (1, 2, 3, 7):
+            pieces = [db.share(total, parts, n) for n in range(parts)]
+            assert sum(pieces) == total and max(pieces) - min(pieces) <= 1

@@ -26,10 +26,16 @@ def laptop(meta):
 
 
 @pytest.fixture()
-def make_item(client, laptop):
-    """Create an item; keyword args override the defaults."""
+def ram(meta):
+    return next(c for c in meta["categories"] if c["name"] == "RAM")
+
+
+@pytest.fixture()
+def make_item(client, laptop, ram):
+    """Create an item; keyword args override the defaults. A quantity makes it RAM: a laptop is always one entry per piece."""
     def make(**kw):
-        body = {"title": "Test item", "category_id": laptop["id"], "cost": 100, "asking_price": 200, "quantity": 1, **kw}
+        cat = laptop if kw.get("quantity", 1) == 1 else ram
+        body = {"title": "Test item", "category_id": cat["id"], "cost": 100, "asking_price": 200, "quantity": 1, **kw}
         r = client.post("/api/items", json=body)
         assert r.status_code == 200, r.text
         return r.json()
