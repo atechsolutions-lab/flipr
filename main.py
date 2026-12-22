@@ -1181,6 +1181,13 @@ def delete_sale(sale_id: int):
 
 
 # ------------------------------------------------------------------ dashboard + export
+def listed_price(item):
+    """What one piece of a listed item is offered for, in cents: the lowest price of its running listings (listed on two sites, it still
+    sells once), or the asking price when no listing has a price."""
+    prices = [to_cents(l["price"]) for l in item["listings"] if l["active"] and l["price"] is not None]
+    return min(prices, default=item["_c"]["asking"]) or 0
+
+
 @app.get("/api/dashboard")
 def dashboard():
     with db.session() as conn:
@@ -1188,6 +1195,7 @@ def dashboard():
         stale_days = get_settings(conn)["stale_days"]
     month_start = date.today().replace(day=1).isoformat()
     stock = [i for i in items if i["status"] in OPEN_STATUSES and i["remaining"] > 0]
+    listed = [i for i in stock if i["status"] == "listed"]
     all_sales = [(i, m) for i in items for m in i["_c"]["sales"]]                  # (item, sale-in-cents)
     month = [(i, m) for i, m in all_sales if m["sold_at"] >= month_start]
 
@@ -1212,6 +1220,7 @@ def dashboard():
             "asking": to_dollars(sum((i["_c"]["asking"] or 0) * i["remaining"] for i in stock)),
             "by_status": {s: sum(1 for i in items if i["status"] == s) for s in db.STATUSES},
         },
+        "listed": {"count": len(listed), "value": to_dollars(sum(listed_price(i) * i["remaining"] for i in listed))},
         "month": totals(month),
         "all_time": totals(all_sales),
         "by_platform": {name: totals(group) for name, group in by_platform.items()},

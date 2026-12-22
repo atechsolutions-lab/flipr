@@ -4,6 +4,12 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.3.0
+### Added
+- Dashboard: "Listed now" is the value of the items you have listed, at their listing prices. An item listed on several sites counts once, at the lowest price; a listing without a price counts at the asking price.
+### Changed
+- Dashboard: "Value at asking prices" is now called "Total potential". It still counts everything in stock.
+
 ## 2.2.0
 ### Added
 - Dashboard: "Needs attention" lists what is missing or odd (no cost, no photos, lowest offer above the asking price, in stock too long, sold without a cost). Click a line to see just those items in Inventory.

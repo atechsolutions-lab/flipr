@@ -642,6 +642,29 @@ def _list_it(client, item, meta, price):
     return client.get(f"/api/items/{item['id']}").json()
 
 
+def test_dashboard_shows_what_is_listed_now(client, make_item, meta):
+    start = client.get("/api/dashboard").json()
+    def change():                                                                         # (listed items, their value, value of all stock) since the start
+        d = client.get("/api/dashboard").json()
+        return (d["listed"]["count"] - start["listed"]["count"], round(d["listed"]["value"] - start["listed"]["value"], 2),
+                round(d["stock"]["asking"] - start["stock"]["asking"], 2))
+    item = make_item(asking_price=399)
+    assert change() == (0, 0, 399)                                                        # in stock, not listed
+    two = _list_it(client, _list_it(client, item, meta, 390), meta, 370.5)["listings"]
+    assert change() == (1, 370.5, 399)                                                    # on two sites: counted once, at the lowest price
+    client.patch(f"/api/listings/{two[1]['id']}", json={"active": False})
+    assert change() == (1, 390, 399)                                                      # an ended listing does not count
+    client.patch(f"/api/listings/{two[0]['id']}", json={"price": None})
+    assert change() == (1, 399, 399)                                                      # no price on the listing: the asking price
+    lot = _list_it(client, make_item(quantity=5, asking_price=20), meta, 15)
+    client.post(f"/api/items/{lot['id']}/sales", json={"quantity": 2, "sold_price": 30})
+    assert change() == (2, 399 + 3 * 15, 399 + 3 * 20)                                    # only the pieces that are left
+    client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 380})
+    assert change() == (1, 45, 60)                                                        # sold: out of both
+    _list_it(client, make_item(asking_price=None), meta, None)
+    assert change() == (2, 45, 60)                                                        # no price anywhere: counts as 0
+
+
 def test_ending_and_restarting_listings_moves_the_status_along(client, make_item, meta):
     item = _list_it(client, _list_it(client, make_item(), meta, 200), meta, 210)
     a, b = item["listings"]

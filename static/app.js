@@ -960,7 +960,8 @@ async function viewDashboard(main) {
     h('div', { class: 'kpis' },
       kpi('Items in stock', d.stock.count, `${d.stock.units} units`),
       kpi('Money tied up (cost)', money(d.stock.cost)),
-      kpi('Value at asking prices', money(d.stock.asking)),
+      kpi('Total potential', money(d.stock.asking), 'everything in stock, at your asking prices'),
+      kpi('Listed now', money(d.listed.value), d.listed.count ? `${plural(d.listed.count, 'item')}, at the listing price` : 'nothing is listed'),
       kpi('Potential gross margin', money(potential), 'asking − cost, before fees', potential >= 0 ? 'good' : 'bad')),
     h('div', { class: 'chips mb' }, Object.entries(d.stock.by_status).map(([s, c]) =>
       h('button', { class: 'chip', onclick: () => { F.status = s; F.check = ''; location.hash = '#/inventory'; } }, `${cap(s)}: ${c}`))),
