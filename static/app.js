@@ -392,6 +392,13 @@ function moneyRange(values) {
   return lo === hi ? money(lo) : `${money(lo)} – ${money(hi)}`;
 }
 
+/* "Download photos (12)": all photos of these items in one zip. The download attribute keeps the page, and unsaved changes on it, as they are. */
+function photosLink(items, cls) {
+  const count = items.reduce((n, i) => n + i.photos.length, 0);
+  return count ? h('a', { class: 'btn ' + (cls || ''), download: '', href: '/api/photos.zip?ids=' + items.filter((i) => i.photos.length).map((i) => i.id).join(',') },
+    icon('download'), `Download photos (${count})`) : '';        // '' and not null: append() would write the word "null"
+}
+
 async function viewInventory(main) {
   const items = await api('GET', '/api/items');
   const selected = new Set();
@@ -429,6 +436,7 @@ async function viewInventory(main) {
     bulk.append(h('b', {}, `${selected.size} selected`),
       h('button', { class: 'primary', onclick: () => openBulkModal(items.filter((i) => selected.has(i.id))) }, icon('sliders'), 'Change…'),
       h('button', { onclick: () => { location.hash = '#/labels/' + [...selected].join(','); } }, icon('printer'), 'Print labels'),
+      photosLink(items.filter((i) => selected.has(i.id))),
       h('button', { onclick: () => { selected.clear(); renderRows(); } }, 'Clear'));
   }
 
@@ -675,7 +683,7 @@ async function viewItem(main, id) {
       h('div', { class: 'row-actions' },
         h('button', { type: 'button', onclick: () => cameraInput.click() }, icon('camera'), 'Take photo'),
         h('button', { type: 'button', onclick: () => fileInput.click() }, icon('upload'), 'Add photos')), h('div', { class: 'sub' }, 'or drag & drop here · first photo is the cover (use the star to change it; drag to reorder on desktop)'));
-    photosBox.append(h('h2', {}, 'Photos'), grid.children.length ? grid : '', drop, fileInput, cameraInput);
+    photosBox.append(h('h2', {}, 'Photos'), grid.children.length ? grid : '', drop, item ? photosLink([item], 'mt') : '', fileInput, cameraInput);
   }
   renderPhotos();
 

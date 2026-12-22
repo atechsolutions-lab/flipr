@@ -981,6 +981,45 @@ def upload_photos(item_id: int, files: list[UploadFile] = File(...)):
     return saved
 
 
+def safe_name(text):
+    """A title as a folder name that Windows, Mac and Linux all accept: at most 60 characters, cut after a whole word."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', " ", text).strip(" .")
+    if len(text) > 60:
+        text = text[:61].rpartition(" ")[0] or text[:60]
+    return text.strip(" .")
+
+
+@app.get("/api/photos.zip")
+def photos_zip(ids: str):
+    """Download the photos of these items (ids=5,12) in one zip. Several items: one folder per item, e.g. "FL-000005 HP ProBook 455 G8/".
+    Names are FL-000005-1.jpg, -2.jpg...: the cover first, then the order on the item's page."""
+    wanted = list(dict.fromkeys(int(x) for x in ids.split(",") if x.isascii() and x.isdigit() and len(x) < 10))
+    found = []
+    with db.session() as conn:
+        for item_id in wanted:
+            item = one(conn, "SELECT asset_tag, title FROM items WHERE id=?", (item_id,))
+            photos = rows(conn, "SELECT filename FROM photos WHERE item_id=? ORDER BY is_cover DESC, sort, id", (item_id,))
+            files = [f for f in (os.path.join(db.PHOTO_DIR, p["filename"]) for p in photos) if os.path.isfile(f)]
+            if files:
+                found.append((item, files))
+    if not found:
+        raise HTTPException(404, "These items have no photos.")
+    tmp = tempfile.mkdtemp(prefix="flipr-photos-")
+    try:
+        zip_path = os.path.join(tmp, "photos.zip")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:       # photos are already compressed
+            for item, files in found:
+                folder = f"{item['asset_tag']} {safe_name(item['title'])}".strip() + "/" if len(found) > 1 else ""
+                for n, full in enumerate(files, 1):
+                    z.write(full, f"{folder}{item['asset_tag']}-{n}{os.path.splitext(full)[1]}")
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    name = f"{found[0][0]['asset_tag']}-photos.zip" if len(found) == 1 else f"flipr-photos-{datetime.now():%Y-%m-%d}.zip"
+    return FileResponse(zip_path, media_type="application/zip", filename=name,
+                        background=BackgroundTask(shutil.rmtree, tmp, True))     # delete the temp folder after sending
+
+
 @app.delete("/api/photos/{photo_id}")
 def delete_photo(photo_id: int):
     with db.session() as conn:

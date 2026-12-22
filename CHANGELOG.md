@@ -4,6 +4,10 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.1.0
+### Added
+- "Download photos": all photos of an item (on its page), or of the ticked items in Inventory, in one zip. Several items get a folder each, named after the asset tag and title. The cover photo comes first.
+
 ## 2.0.0
 One laptop is now one entry. Before, an entry could hold several units, with some details on the entry and others on the unit.
 ### Changed

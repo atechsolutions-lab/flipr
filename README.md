@@ -11,7 +11,7 @@ calculation. Responsive: works on desktop and phone.
 - Print QR code labels (sheet of 30, plain paper, label printer or 4 x 6): scanning a label with a phone opens the item
 - Manage lists: rename, archive, merge duplicates, reorder (Settings)
 - Settings → Data: download / restore a full backup (database + photos), export CSV, and import items from a CSV (map the columns, check, then import)
-- Photos per item (camera/gallery on phone incl. iPhone HEIC, drag & drop on desktop), cover photo, lightbox
+- Photos per item (camera/gallery on phone incl. iPhone HEIC, drag & drop on desktop), cover photo, lightbox, download as a zip (one item, or the ticked items in Inventory)
 - Listings per platform (eBay.ca, Facebook, …) with links
 - **Partial-quantity sales:** sell 4 of 10 RAM sticks now and the rest later; stock and status follow automatically
 - Live fee, net proceeds and profit when recording a sale (money stored as whole cents — no rounding drift)

@@ -543,3 +543,61 @@ def test_flipr_itself_and_scripts_can_still_change_data(client, make_item):
                     {"Origin": "https://flipr.example", "Host": "flipr.example"}):       # the last two: behind an https proxy
         assert client.patch(url, json={"notes": "ok"}, headers=headers).status_code == 200, headers
     assert client.get("/", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200  # a link or QR code to Flipr still opens it
+
+
+# ---------------------------------------------------------------- photo download
+def _add_photos(client, item_id, *colors):
+    import io
+    from PIL import Image
+    for color in colors:
+        buf = io.BytesIO()
+        Image.new("RGB", (30, 20), color).save(buf, "PNG")
+        r = client.post(f"/api/items/{item_id}/photos", files={"files": (f"{color}.png", buf.getvalue(), "image/png")})
+        assert r.status_code == 200, r.text
+    return client.get(f"/api/items/{item_id}").json()["photos"]
+
+
+def _zip(response):
+    import io
+    import zipfile
+    assert response.status_code == 200, response.text
+    z = zipfile.ZipFile(io.BytesIO(response.content))
+    return {n: z.read(n) for n in z.namelist()}
+
+
+def test_photos_of_one_item_download_with_the_cover_first(client, make_item):
+    item = make_item(title="Camera shy")
+    photos = _add_photos(client, item["id"], "red", "green", "blue")
+    client.post(f"/api/photos/{photos[2]['id']}/cover")
+    r = client.get("/api/photos.zip", params={"ids": str(item["id"])})
+    tag = item["asset_tag"]
+    assert f'filename="{tag}-photos.zip"' in r.headers["content-disposition"]
+    files = _zip(r)
+    assert list(files) == [f"{tag}-1.jpg", f"{tag}-2.jpg", f"{tag}-3.jpg"]                # no folder, no thumbnails
+    full = lambda p: client.get(f"/photos/{p['filename']}").content
+    assert list(files.values()) == [full(photos[2]), full(photos[0]), full(photos[1])]    # the full size photos, untouched
+
+
+def test_photos_of_several_items_get_a_folder_each(client, make_item):
+    a, b, bare = make_item(title='Dell 14" 16GB/512GB: "A" grade...'), make_item(title="../../etc"), make_item(title="No photos")
+    _add_photos(client, a["id"], "red", "green")
+    _add_photos(client, b["id"], "blue")
+    ids = f"{b['id']},{a['id']},{b['id']},{bare['id']},999999,x"                          # twice, without photos, deleted, nonsense
+    names = list(_zip(client.get("/api/photos.zip", params={"ids": ids})))
+    folder = f"{a['asset_tag']} Dell 14 16GB 512GB A grade"
+    assert names == [f"{b['asset_tag']} etc/{b['asset_tag']}-1.jpg", f"{folder}/{a['asset_tag']}-1.jpg", f"{folder}/{a['asset_tag']}-2.jpg"]   # a title can't break out of its folder
+
+
+def test_folder_names_are_cut_after_a_whole_word():
+    import main
+    assert main.safe_name("a" * 57 + " bcd efg") == "a" * 57
+    assert main.safe_name("a" * 57 + " bc efg") == "a" * 57 + " bc"                       # exactly 60 fits
+    assert main.safe_name("x" * 80) == "x" * 60 and main.safe_name(" ... ") == ""
+
+
+def test_photo_download_without_photos_or_password_is_refused(client, make_item, monkeypatch):
+    item = make_item()
+    assert client.get("/api/photos.zip", params={"ids": str(item["id"])}).status_code == 404
+    assert client.get("/api/photos.zip", params={"ids": ""}).status_code == 404
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert client.get("/api/photos.zip", params={"ids": str(item["id"])}).status_code == 401
