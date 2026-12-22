@@ -145,4 +145,5 @@ rm -rf data                    # only if you want to delete all your inventory a
 | `unable to open database file` / permission denied | Fix ownership of `./data` (see above). |
 | Container shows `unhealthy` | `docker compose logs` and look for the first error. |
 | Photo upload fails | Photo is larger than `MAX_UPLOAD_MB`, or the reverse proxy limits body size (nginx: raise `client_max_body_size`). |
+| Every save says "Refused: this request came from a web page on another address" | The reverse proxy changes the address. Pass it on (nginx: `proxy_set_header Host $http_host;`). |
 | Forgot the password | Change `APP_PASSWORD` and restart. |

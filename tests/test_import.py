@@ -52,6 +52,20 @@ def test_cell_parsers():
     assert ci.parse_yesno("Yes", "x") is True and ci.parse_yesno("no", "x") is False and ci.parse_yesno("", "x") is None
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("12,50", "12.50"), ("12,5", "12.5"), ("1 234,50 $", "1234.50"), ("1.234,50", "1234.50"), ("1250,99", "1250.99"),     # decimal comma
+    ("1,234", "1234"), ("1,234,567.89", "1234567.89"), ("1234.50", "1234.50"),                                          # thousands comma
+])
+def test_a_decimal_comma_is_not_read_as_thousands(text, expected):
+    assert ci.parse_number(text, "Cost") == expected
+
+
+@pytest.mark.parametrize("text", ["1,2345", "12,34,56", "1,23.45", ","])
+def test_unclear_commas_are_refused_instead_of_guessed(text):
+    with pytest.raises(ci.CsvError):
+        ci.parse_number(text, "Cost")
+
+
 # ---------------------------------------------------------------- API
 def upload(client, text, mapping, dry_run, default_category_id=""):
     return client.post("/api/import", files={"file": ("old.csv", text.encode(), "text/csv")},

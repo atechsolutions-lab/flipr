@@ -255,7 +255,14 @@ function categoriesTab(body) {
         h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete category "${cur.name}"?`, 'Delete category?'))) return;
           const r = await guard(() => api('DELETE', `/api/categories/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
       h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!cur.track_units,
-        onchange: (e) => guard(async () => { await api('PATCH', `/api/categories/${cur.id}`, { track_units: e.target.checked }); await loadMeta(); toast('Saved'); route(); }) }),
+        onchange: async (e) => {
+          const on = e.target.checked;
+          if (!on && !(await confirmModal(`Stop tracking each unit in ${cur.name}? Every item in it keeps only its first asset tag. The other tags are deleted, and labels already printed for them stop working.`,
+            { title: 'Stop tracking units?', confirmLabel: 'Stop tracking', danger: true }))) { e.target.checked = true; return; }
+          const r = await guard(() => api('PATCH', `/api/categories/${cur.id}`, { track_units: on }));   // refused while units hold serials or own specs
+          if (!r) { e.target.checked = !on; return; }
+          await loadMeta(); toast('Saved'); route();
+        } }),
         'Track each unit (laptops, computers): list serial numbers, each one is a unit with its own asset tag. Off = just a quantity (RAM, cables).'),
       h('p', { class: 'muted' }, 'These fields appear on the item form for this category, in this order. Tick “In title” for the ones the Auto button should put in the item title.'),
       fields.length ? '' : emptyState('No fields yet. Add the first one below.'),

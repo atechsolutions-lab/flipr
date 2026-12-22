@@ -4,6 +4,17 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 1.3.1
+### Fixed
+- Serial numbers and asset tags can no longer disappear with one click. Turning off "Track each unit", or moving an item to a category without it, is refused while units hold serials or their own specs. If only bare asset tags would go, Flipr asks first.
+- Recording a sale of a laptop asks which one you sold (asset tag, serial, own specs) instead of always taking the first. The sale shows its units, and editing it can correct a wrong pick.
+- Dropdown choices and fields used by a single unit now count as used: they can't be deleted by accident, merging moves the unit along, and hiding a field clears its per-unit values too.
+- "Date sold" and "Date acquired" start at today's date where you are. In the evening they used to start at tomorrow's.
+- When a photo fails while adding an item, the message says so instead of being replaced by "Item added". Photos that did upload to an existing item show up even if another one failed.
+- CSV import reads decimal commas: 12,50 is 12.50, no longer 1250. Unclear numbers such as 1,2345 are reported as a problem.
+### Security
+- Changes sent by a web page on another address are refused, so a page open in your browser can't restore, import or delete anything in Flipr. Behind a reverse proxy, the Host header must be passed on (including a non-standard port).
+
 ## 1.3.0
 ### Added
 - "Take photo" button next to "Add photos": on a phone it opens the camera app and uploads the picture straight away (one picture per tap).

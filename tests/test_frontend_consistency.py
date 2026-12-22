@@ -1,7 +1,12 @@
 """Guards for UI consistency: the front end uses one icon set, one confirm dialog and no inline styles.
 These are plain text scans of static/ - cheap, and they stop the old mixed-emoji / native-confirm look creeping back."""
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 UI_FILES = ["app.js", "settings.js", "labels.js", "index.html"]
@@ -65,3 +70,27 @@ def test_photos_upload_one_request_per_file():
     body = body[:body.index("\n}\n")]
     assert "for (const f of files)" in body and "fd.append('files', f)" in body
     assert "files.forEach" not in body
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_today_is_the_local_date_in_the_evening():
+    # Dec 31, 8:30 pm in Toronto is already Jan 1 in UTC: a sale saved then belongs to the old year
+    line = re.search(r"^const today = .*$", read("app.js"), flags=re.M).group(0)
+    code = "const Real = Date; globalThis.Date = class extends Real { constructor() { super('2026-12-31T20:30:00-05:00'); } };\n" + line + "\nconsole.log(today());"
+    out = subprocess.run(["node", "-e", code], env={**os.environ, "TZ": "America/Toronto"}, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "2026-12-31"
+
+
+def test_a_failed_photo_is_not_hidden_by_the_next_message():
+    # toast() replaces the message on screen, so after "photos failed" no other toast may follow
+    js = read("app.js")
+    body = js[js.index("const created = await api('POST', '/api/items', body);"):]
+    body = body[:body.index("if (another) route();")]
+    assert "if (failed) toast('Item added, but photos failed: ' + failed, true); else toast('Item added');" in body
+    assert body.count("toast(") == 2
+
+
+def test_sale_form_sends_the_ticked_units():
+    js = read("app.js")
+    body = js[js.index("function openSaleModal"):]
+    assert "unit_ids: units.length ? [...picked] : null" in body and "Tick which unit you sold first" in body

@@ -23,7 +23,8 @@ function isTagSearch(item, q) {
 /* In stock for at least the "stale after" setting? (only items still in stock count) */
 const isStale = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0 && i.days_in_stock != null && i.days_in_stock >= S.meta.settings.stale_days;
 const fmtDate = (iso) => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-const today = () => new Date().toISOString().slice(0, 10);
+/* Today on this device as YYYY-MM-DD. Not toISOString(): that is the UTC date, which is already tomorrow in a Canadian evening. */
+const today = () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const round2 = (x) => Math.round(x * 100) / 100;
 const num = (x) => Number(x) || 0;
@@ -658,7 +659,12 @@ async function viewItem(main, id) {
     files = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
     if (!files.length) return;
     if (!item) { pending.push(...files); renderPhotos(); return; }
-    await guard(async () => { await uploadPhotos(item.id, files); const fresh = await api('GET', `/api/items/${item.id}`); item.photos = fresh.photos; renderPhotos(); toast('Photos added'); });
+    await guard(async () => {
+      let failed = '';
+      try { await uploadPhotos(item.id, files); } catch (e) { failed = e.message; }
+      const fresh = await api('GET', `/api/items/${item.id}`); item.photos = fresh.photos; renderPhotos();   // also after an error: the other photos were saved
+      if (failed) toast('Photos failed: ' + failed, true); else toast('Photos added');
+    });
   }
   function renderPhotos() {
     photosBox.innerHTML = '';
@@ -693,6 +699,10 @@ async function viewItem(main, id) {
   async function save(another) {
     if (saving) return;
     if (!form.title.trim()) { toast('Give the item a title first', true); titleInput.focus(); return; }
+    // a category without units keeps one asset tag. Units with a serial or own specs: the server refuses. Bare tags: ask here.
+    const extra = item && !isTracked() ? item.units.slice(1) : [];
+    if (extra.length && !extra.some((u) => u.serial || u.custom.length)
+      && !(await confirmDelete(`${cat().name} keeps one asset tag per item. ${extra.map((u) => u.asset_tag).join(', ')} will be deleted, and labels already printed for them stop working.`, 'Delete the extra asset tags?'))) return;
     saving = true;
     await guard(async () => {
       const body = { ...form, condition_id: form.condition_id || null };
@@ -703,8 +713,10 @@ async function viewItem(main, id) {
       if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
       const created = await api('POST', '/api/items', body);
       S.dirty = false;
-      if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { toast('Item saved, but photos failed: ' + e.message, true); } }
-      await loadMeta(); toast('Item added');
+      let failed = '';
+      if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { failed = e.message; } }
+      await loadMeta();
+      if (failed) toast('Item added, but photos failed: ' + failed, true); else toast('Item added');   // one message: a second toast would replace the first
       if (another) route(); else location.hash = `#/item/${created.id}`;
     });
     saving = false;
@@ -789,7 +801,8 @@ function salesCard(item) {
   if (item.missing_cost) box.append(notice('No cost entered for this item, so profit is overstated. Fill in “Cost paid” above.'));
   item.sales.forEach((s) => box.append(h('div', { class: 'mini wrap' },
     h('div', { class: 'grow' }, h('div', { class: 'title' }, `${s.quantity} × ${s.platform || 'Unknown'} · ${money(s.sold_price)}`),
-      h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
+      h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`),
+      tracksUnits(item) ? h('div', { class: 'sub' }, item.units.filter((u) => u.sale_id === s.id).map(unitName).join(', ')) : null),
     h('span', { class: s.profit >= 0 ? 'good' : 'bad' }, `${money(s.profit)} profit`),
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
     h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
@@ -799,6 +812,10 @@ function salesCard(item) {
   return box;
 }
 
+const tracksUnits = (item) => S.meta.categories.some((c) => c.id === item.category_id && c.track_units);
+/* 'FL-000017 · 5CG0123ABC · 16GB': enough to recognise one laptop among several of the same model */
+const unitName = (u) => [u.asset_tag, u.serial, ...u.spec_text.filter((x) => x.custom).map((x) => x.value)].filter(Boolean).join(' · ');
+
 /* The sale form (new or edit) with a live fee / profit preview. */
 function openSaleModal(item, sale) {
   if (!needSaved()) return;
@@ -806,10 +823,13 @@ function openSaleModal(item, sale) {
   const maxQty = item.remaining + (sale ? sale.quantity : 0);
   const startPlat = sale ? platforms.find((p) => p.id === sale.platform_id)
     : (platforms.find((p) => item.listings.some((l) => l.platform === p.name && l.active)) || platforms.find((p) => p.id === S.meta.settings.default_platform_id) || platforms[0]);
-  const qty0 = sale ? sale.quantity : Math.max(maxQty, 1);               // new sale defaults to "everything that is left"
+  // Laptops: tick which ones were sold, and the number of ticks is the quantity. Nothing is ticked for you unless only one is left.
+  const units = tracksUnits(item) ? item.units.filter((u) => !u.sold || (sale && u.sale_id === sale.id)) : [];
+  const picked = new Set(units.filter((u) => (sale ? u.sale_id === sale.id : units.length === 1)).map((u) => u.id));
+  const qty0 = sale ? sale.quantity : units.length ? picked.size : Math.max(maxQty, 1);   // plain quantities default to "everything that is left"
   const v = {
     platform_id: startPlat ? startPlat.id : '', quantity: qty0,
-    sold_price: sale ? sale.sold_price : (item.asking_price == null ? '' : round2(item.asking_price * qty0)),
+    sold_price: sale ? sale.sold_price : (item.asking_price == null ? '' : round2(item.asking_price * Math.max(qty0, 1))),
     shipping_charged: sale ? sale.shipping_charged : 0, shipping_cost: sale ? sale.shipping_cost : 0,
     fee_pct: sale ? sale.fee_pct : (startPlat ? startPlat.fee_pct : 0), fee_fixed: sale ? sale.fee_fixed : (startPlat ? startPlat.fee_fixed : 0),
     fee_amount: sale ? sale.fee_amount : 0, sold_at: sale ? sale.sold_at : today(), shipped: sale ? sale.shipped : false,
@@ -835,11 +855,17 @@ function openSaleModal(item, sale) {
   const pctIn = h('input', { type: 'number', step: 'any', min: '0', max: '100', value: v.fee_pct, oninput: driver('fee_pct') });
   const fixIn = h('input', { type: 'number', step: 'any', min: '0', value: v.fee_fixed, oninput: driver('fee_fixed') });
   const priceIn = h('input', { type: 'number', step: 'any', min: '0', value: v.sold_price, oninput: driver('sold_price') });
-  const qtyIn = h('input', { type: 'number', min: '1', max: String(maxQty), step: '1', value: v.quantity, oninput: (e) => {
-    v.quantity = e.target.value; manualFee = false;
-    if (!priceTouched && item.asking_price != null) { v.sold_price = round2(item.asking_price * num(v.quantity)); priceIn.value = v.sold_price; }
+  const setQty = (n) => {
+    v.quantity = n;
+    if (!priceTouched && item.asking_price != null) { v.sold_price = round2(item.asking_price * Math.max(num(n), 1)); priceIn.value = v.sold_price; manualFee = false; }
     recalc();
-  } });
+  };
+  const qtyIn = h('input', { type: 'number', min: '1', max: String(maxQty), step: '1', value: v.quantity, oninput: (e) => setQty(e.target.value) });
+  const unitPicker = h('div', { class: 'unit-pick wide', role: 'group', 'aria-label': 'Which units were sold' }, h('div', { class: 'sub' }, 'Which ones did you sell?'),
+    units.map((u) => h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: picked.has(u.id), onchange: (e) => {
+      if (e.target.checked) picked.add(u.id); else picked.delete(u.id);
+      setQty(picked.size);
+    } }), unitName(u))));
   const platSel = h('select', { value: v.platform_id, onchange: (e) => {
     v.platform_id = Number(e.target.value); const p = platforms.find((x) => x.id === v.platform_id);
     if (p) { v.fee_pct = p.fee_pct; v.fee_fixed = p.fee_fixed; pctIn.value = p.fee_pct; fixIn.value = p.fee_fixed; manualFee = false; recalc(); }
@@ -849,7 +875,7 @@ function openSaleModal(item, sale) {
     h('div', { class: 'muted mb' }, `${item.title} — ${maxQty} unit${maxQty === 1 ? '' : 's'} available to sell`),
     h('div', { class: 'grid' },
       h('label', { class: 'f' }, 'Platform', platSel),
-      h('label', { class: 'f' }, `Units sold (max ${maxQty})`, qtyIn),
+      units.length ? unitPicker : h('label', { class: 'f' }, `Units sold (max ${maxQty})`, qtyIn),
       h('label', { class: 'f' }, 'Sold price (total for these units)', priceIn),
       numIn('shipping_charged', 'Shipping paid by buyer'), numIn('shipping_cost', 'Your shipping cost (label)'),
       h('label', { class: 'f' }, 'Fee %', pctIn), h('label', { class: 'f' }, 'Fixed fee', fixIn),
@@ -861,7 +887,8 @@ function openSaleModal(item, sale) {
     item.cost == null ? notice('This item has no cost, so the profit shown ignores what you paid.') : null);
 
   modal(sale ? 'Edit sale' : 'Record a sale', content, [{ label: 'Save sale', primary: true, run: async () => {
-    const body = { platform_id: v.platform_id || null, quantity: Number(v.quantity), sold_price: v.sold_price, shipping_charged: v.shipping_charged,
+    if (units.length && !picked.size) { toast('Tick which unit you sold first', true); return false; }
+    const body = { platform_id: v.platform_id || null, quantity: Number(v.quantity), unit_ids: units.length ? [...picked] : null, sold_price: v.sold_price, shipping_charged: v.shipping_charged,
       shipping_cost: v.shipping_cost, fee_pct: v.fee_pct, fee_fixed: v.fee_fixed, fee_amount: manualFee ? v.fee_amount : null,
       sold_at: v.sold_at, shipped: v.shipped };
     const r = await guard(() => sale ? api('PUT', `/api/sales/${sale.id}`, body) : api('POST', `/api/items/${item.id}/sales`, body));

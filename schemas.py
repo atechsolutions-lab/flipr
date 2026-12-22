@@ -100,6 +100,7 @@ class ListingUpdate(Base):
 class SaleIn(Base):
     platform_id: Optional[int] = None
     quantity: int = Field(default=1, ge=1, le=100_000)
+    unit_ids: Optional[list[int]] = None           # which units went out (categories that track each unit); as many as quantity
     sold_price: MoneyRequired                      # total received for these units
     shipping_charged: Money = 0                    # what the buyer paid you for shipping
     shipping_cost: Money = 0                       # what the label actually cost you

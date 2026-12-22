@@ -170,3 +170,109 @@ def test_migration_v8_to_v9_adds_unit_specs():
     conn.execute("INSERT INTO units VALUES (1, 1)")
     db.migrate_v8_to_v9(conn)
     assert conn.execute("SELECT specs FROM units").fetchone() == ("{}",)
+
+
+# ---------------------------------------------------------------- units that hold data are never dropped silently
+def test_tracking_cannot_be_turned_off_while_units_hold_serials(client):
+    cat = _category(client, "Fleet laptops", True)
+    item = client.post("/api/items", json={"title": "Fleet", "category_id": cat, "serial": "A\nB\nC"}).json()
+    r = client.patch(f"/api/categories/{cat}", json={"track_units": False, "name": "Renamed"})
+    assert r.status_code == 409 and "Fleet" in r.json()["detail"]
+    now = client.get(f"/api/items/{item['id']}").json()
+    assert now["units"] == item["units"] and now["category"] == "Fleet laptops"          # nothing changed at all
+
+
+def test_item_with_serials_cannot_move_to_a_category_without_units(client, make_item):
+    bulk = _category(client, "Bulk parts", False)
+    item = make_item(serial="A\nB")
+    first = item["units"][0]
+    r = client.patch(f"/api/items/{item['id']}", json={"category_id": bulk, "units": [{"id": first["id"], "serial": "A"}]})
+    assert r.status_code == 409
+    assert client.get(f"/api/items/{item['id']}").json()["units"] == item["units"]
+    single = make_item(serial="ONLY")                                                     # one unit: nothing to lose, so it may move
+    moved = client.patch(f"/api/items/{single['id']}", json={"category_id": bulk})
+    assert moved.status_code == 200 and moved.json()["units"][0]["serial"] == "ONLY"
+
+
+def test_unit_with_own_specs_also_blocks_the_switch(client, laptop, make_item):
+    key, gb16, gb32 = _ram_setup(client, laptop)
+    item = make_item(quantity=2, specs={key: gb32})
+    client.patch(f"/api/units/{item['units'][1]['id']}", json={"specs": {key: gb16}})
+    bulk = _category(client, "Bulk parts 2", False)
+    assert client.patch(f"/api/items/{item['id']}", json={"category_id": bulk}).status_code == 409
+
+
+# ---------------------------------------------------------------- a sale takes the units you picked
+def _sell(client, item, *serials, **kw):
+    ids = [u["id"] for u in item["units"] if u["serial"] in serials]
+    return client.post(f"/api/items/{item['id']}/sales", json={"quantity": len(serials), "sold_price": 100, "unit_ids": ids, **kw})
+
+
+def _sold(item):
+    return [u["serial"] for u in item["units"] if u["sold"]]
+
+
+def test_sale_takes_the_picked_unit(client, make_item):
+    item = make_item(serial="A\nB\nC")
+    r = _sell(client, item, "B")
+    assert r.status_code == 200 and _sold(r.json()) == ["B"]
+    r = _sell(client, r.json(), "C")
+    assert _sold(r.json()) == ["B", "C"]
+
+
+def test_editing_a_sale_can_correct_the_unit(client, make_item):
+    item = _sell(client, make_item(serial="A\nB\nC"), "A").json()
+    sale = item["sales"][0]
+    unit = {u["serial"]: u for u in item["units"]}
+    r = client.put(f"/api/sales/{sale['id']}", json={"quantity": 1, "sold_price": 100, "unit_ids": [unit["C"]["id"]]}).json()
+    assert _sold(r) == ["C"] and r["remaining"] == 2
+    r = client.put(f"/api/sales/{sale['id']}", json={"quantity": 1, "sold_price": 120}).json()   # no units sent: they stay as they are
+    assert _sold(r) == ["C"]
+
+
+def test_sale_refuses_units_that_do_not_fit(client, make_item):
+    item = _sell(client, make_item(serial="A\nB"), "A").json()
+    a, b = item["units"]
+    other = make_item(serial="X")["units"][0]
+    url = f"/api/items/{item['id']}/sales"
+    for ids in ([a["id"]], [other["id"]], [], [b["id"], a["id"]]):                       # already sold, someone else's, none, too many
+        assert client.post(url, json={"quantity": 1, "sold_price": 5, "unit_ids": ids}).status_code == 400, ids
+    after = client.get(f"/api/items/{item['id']}").json()
+    assert len(after["sales"]) == 1 and _sold(after) == ["A"]                            # a refused sale leaves nothing behind
+
+
+# ---------------------------------------------------------------- lists and fields know about per-unit specs
+def test_option_used_by_one_unit_counts_as_used_and_survives_a_merge(client, laptop, make_item):
+    key, gb16, gb32 = _ram_setup(client, laptop)
+    list_id = next(f["list_id"] for f in laptop["fields"] if f["key"] == key)
+    odd = client.post(f"/api/lists/{list_id}/options", json={"value": "24 GB odd"}).json()["id"]
+    item = make_item(quantity=2, specs={key: gb32}, serial="A\nB")
+    b = item["units"][1]["id"]
+    client.patch(f"/api/units/{b}", json={"specs": {**item["specs"], key: odd}})
+    assert client.get("/api/options/usage").json()[str(odd)] == 1
+    assert client.delete(f"/api/options/{odd}").status_code == 409
+    assert client.post(f"/api/options/{odd}/merge", json={"into_id": gb16}).status_code == 200
+    unit = client.get(f"/api/items/{item['id']}").json()["units"][1]
+    assert unit["specs"][key] == gb16 and unit["custom"] == [key]
+
+
+def test_merging_into_the_items_own_value_drops_the_override(client, laptop, make_item):
+    key, gb16, gb32 = _ram_setup(client, laptop)
+    list_id = next(f["list_id"] for f in laptop["fields"] if f["key"] == key)
+    twin = client.post(f"/api/lists/{list_id}/options", json={"value": "32 GB twin"}).json()["id"]
+    item = make_item(quantity=2, specs={key: gb32})
+    client.patch(f"/api/units/{item['units'][0]['id']}", json={"specs": {key: twin}})
+    client.post(f"/api/options/{twin}/merge", json={"into_id": gb32})
+    unit = client.get(f"/api/items/{item['id']}").json()["units"][0]
+    assert unit["specs"][key] == gb32 and unit["custom"] == []
+
+
+def test_hiding_a_field_clears_per_unit_values_too(client, laptop, make_item):
+    field = client.post("/api/fields", json={"label": "Unit only note", "type": "text", "category_ids": [laptop["id"]]}).json()
+    item = make_item(quantity=2)
+    client.patch(f"/api/units/{item['units'][0]['id']}", json={"specs": {field["key"]: "scratch on lid"}})
+    assert client.get(f"/api/fields/{field['id']}/usage").json() == {"items": 1}         # so the app asks before hiding it
+    client.delete(f"/api/categories/{laptop['id']}/fields/{field['id']}")
+    client.put(f"/api/categories/{laptop['id']}/fields/{field['id']}", json={})
+    assert client.get(f"/api/items/{item['id']}").json()["units"][0]["custom"] == []     # the old value does not come back
+    client.delete(f"/api/fields/{field['id']}")

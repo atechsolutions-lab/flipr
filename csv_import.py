@@ -93,13 +93,19 @@ def clean_cell(value):
 
 
 def parse_number(text, what):
-    """'$1,234.50' -> '1234.50'. Returns '' for a blank cell. Raises CsvError for anything that is not a plain number."""
+    """'$1,234.50' -> '1234.50' and '1 234,50 $' -> '1234.50'. Returns '' for a blank cell.
+    A comma is a thousands separator when three digits follow it, and a decimal comma when one or two do.
+    Raises CsvError for anything else: refusing a price is better than importing it 100 times too high."""
     text = clean_cell(text)
     if text == "":
         return ""
-    stripped = re.sub(r"[\s$€£,]", "", text)
+    stripped = re.sub(r"[\s$€£]", "", text)
     if stripped.upper().endswith(("CAD", "USD", "EUR", "GBP", "AUD")):
         stripped = stripped[:-3]
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", stripped):               # 1,234 or 1,234.50
+        stripped = stripped.replace(",", "")
+    elif re.fullmatch(r"(\d+|\d{1,3}(\.\d{3})+),\d{1,2}", stripped):       # 12,50 or 1.234,50
+        stripped = stripped.replace(".", "").replace(",", ".")
     if not re.fullmatch(r"\d+(\.\d+)?", stripped):
         raise CsvError(f"{what} '{text}' is not a number")
     return stripped

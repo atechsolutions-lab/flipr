@@ -521,3 +521,25 @@ def test_public_url_setting_is_validated_and_trimmed(client):
     assert client.patch("/api/settings", json={"public_url": "ftp://nope"}).status_code == 422
     assert client.patch("/api/settings", json={"public_url": "http://a b"}).status_code == 422
     assert client.patch("/api/settings", json={"public_url": ""}).json()["public_url"] == ""      # empty = use the browser's address
+
+
+# ---------------------------------------------------------------- other web pages can't change data
+def test_changes_from_another_site_are_refused(client, make_item):
+    item = make_item(title="Still here")
+    backup = client.get("/api/backup.zip").content
+    others = [{"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": "http://testserver:9999"},
+              {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site", "Origin": "http://testserver"}]
+    for headers in others:
+        r = client.post("/api/restore", files={"file": ("b.zip", backup, "application/zip")}, headers=headers)
+        assert r.status_code == 403 and "another address" in r.json()["detail"], headers
+        assert client.delete(f"/api/items/{item['id']}", headers=headers).status_code == 403
+    assert client.get(f"/api/items/{item['id']}").json()["title"] == "Still here"
+
+
+def test_flipr_itself_and_scripts_can_still_change_data(client, make_item):
+    item = make_item()
+    url = f"/api/items/{item['id']}"
+    for headers in ({}, {"Origin": "http://testserver"}, {"Sec-Fetch-Site": "same-origin", "Origin": "https://flipr.example"},
+                    {"Origin": "https://flipr.example", "Host": "flipr.example"}):       # the last two: behind an https proxy
+        assert client.patch(url, json={"notes": "ok"}, headers=headers).status_code == 200, headers
+    assert client.get("/", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200  # a link or QR code to Flipr still opens it

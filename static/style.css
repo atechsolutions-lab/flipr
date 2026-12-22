@@ -286,6 +286,7 @@ button:focus-visible, a:focus-visible, .chip:focus-visible { outline: 2px solid 
 
 /* item form: units as a clear table (asset tag, serial, status, actions) */
 .unit-wrap { overflow-x: auto; margin-bottom: var(--s-3); }
+.unit-pick { display: flex; flex-direction: column; gap: var(--s-2); }                       /* sale form: tick which units went out */
 table.unit-table { display: table; width: 100%; }
 .unit-table thead { display: table-header-group; }
 .unit-table tbody { display: table-row-group; }
