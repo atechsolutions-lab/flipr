@@ -16,7 +16,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -85,6 +85,7 @@ TABLES = {
             status          TEXT NOT NULL DEFAULT 'acquired',
             condition_id    INTEGER REFERENCES list_options(id),
             cost_cents      INTEGER,        -- paid, per unit
+            other_cost_cents INTEGER,       -- parts, repairs, shipping to you: per unit, on top of cost_cents
             asking_cents    INTEGER,        -- per unit
             min_offer_cents INTEGER,        -- per unit
             quantity        INTEGER NOT NULL DEFAULT 1,   -- pieces acquired (remaining = quantity - pieces sold); always 1 when the category has track_units
@@ -283,6 +284,8 @@ def init_db():
                 migrate_v8_to_v9(raw)
             if version < 10:
                 migrate_v9_to_v10(raw)
+            if version < 11:
+                migrate_v10_to_v11(raw)
     finally:
         raw.close()
 
@@ -560,6 +563,17 @@ def migrate_v9_to_v10(conn):
     except Exception:
         conn.execute("ROLLBACK")
         raise
+
+
+def migrate_v10_to_v11(conn):
+    """v11 adds "other costs" (parts, repairs, shipping to you). It also changes what listings.active means: before, a sale switched off
+    all listings of the item. Now it only holds what you chose yourself (see load_items), so those are switched on again here."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
+    if "other_cost_cents" not in cols:                  # an upgrade from v1 already built the table with it
+        conn.execute("ALTER TABLE items ADD COLUMN other_cost_cents INTEGER")
+    conn.execute("UPDATE listings SET active = 1 WHERE item_id IN (SELECT id FROM items WHERE status IN ('sold', 'shipped'))")
+    conn.execute("PRAGMA user_version = 11")
+    conn.commit()
 
 
 def seed(conn):

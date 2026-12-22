@@ -287,7 +287,7 @@ function combo(listId, value, onChange) {
 
 /* ---------- router (with unsaved-changes guard and a guard against slow pages painting over newer ones) ---------- */
 const OPEN = new Set();                                        // models whose group is open in Inventory
-const F = { q: '', status: 'active', category: '', sort: 'newest' };   // inventory filters survive navigation
+const F = { q: '', status: 'active', category: '', sort: 'newest', check: '' };   // inventory filters survive navigation
 let routeSeq = 0;
 
 async function route() {
@@ -372,6 +372,17 @@ function extraSummary(i) {
   return (i.summary || '').split(' · ').filter((p) => p && !t.includes(p.toLowerCase())).join(' · ');
 }
 
+/* What the dashboard lists under "Needs attention"; a click there shows just these items in Inventory (F.check). key: [words after "3 items", test] */
+const inStock = (i) => ['acquired', 'ready', 'listed'].includes(i.status) && i.remaining > 0;
+const CHECKS = {
+  cost: ['without a cost', (i) => inStock(i) && i.cost === null],
+  photos: ['without photos', (i) => inStock(i) && !i.photos.length],
+  offer: ['with a lowest offer above the asking price', (i) => inStock(i) && i.min_offer !== null && i.asking_price !== null && i.min_offer > i.asking_price],
+  stale: ['in stock for too long', (i) => isStale(i)],
+  soldcost: ['sold without a cost, so the profit is too high', (i) => i.missing_cost],
+};
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 const matchesStatus = (i, status) => status === 'all' || (status === 'active' ? ['acquired', 'ready', 'listed'].includes(i.status) : i.status === status);
 /* 'FL-000017 · 5CG0123ABC': enough to pick the right laptop from the shelf */
 const tagAndSerial = (i) => [i.asset_tag, i.serial].filter(Boolean).join(' · ');
@@ -408,6 +419,7 @@ async function viewInventory(main) {
   /* category + search text (not the status tab), shared by the list and the tab counts */
   function matchesText(i, q) {
     if (F.category && String(i.category_id) !== F.category) return false;
+    if (F.check && !CHECKS[F.check][1](i)) return false;
     if (!q) return true;
     const hay = [i.asset_tag, i.title, i.model, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
     return q.split(/\s+/).every((w) => hay.includes(w));
@@ -419,6 +431,10 @@ async function viewInventory(main) {
     if (tagHits.length) return tagHits;                // an asset tag (FL-42, fl-000042) jumps straight to that item, whatever the filters say
     return items.filter((i) => matchesStatus(i, F.status) && matchesText(i, q)).sort(SORTS[F.sort][1]);
   }
+
+  /* "Only items without photos (x)": the filter from the dashboard, with a click to remove it */
+  const checkBar = h('div', { class: 'chips mb', hidden: !F.check });
+  if (F.check) checkBar.append(h('button', { type: 'button', class: 'chip active', onclick: () => { F.check = ''; checkBar.hidden = true; renderRows(); } }, `Only items ${CHECKS[F.check][0]} `, icon('x')));
 
   /* quick tabs: each one is just the status filter preset, with a count of the items in that status */
   const TABS = [['active', 'In stock'], ['acquired', 'Acquired'], ['ready', 'Ready'], ['listed', 'Listed'], ['sold', 'Sold'], ['shipped', 'Shipped'], ['removed', 'Removed'], ['all', 'All']];
@@ -459,7 +475,7 @@ async function viewInventory(main) {
     h('td', { class: 'cat' }, i.category),
     h('td', { class: 'st' }, badge(i.status)),
     h('td', { class: 'qty right' }, ['active', 'all'].includes(F.status) ? i.remaining : i.quantity),
-    h('td', { class: 'cost right' }, money(i.cost)),
+    h('td', { class: 'cost right' }, money(i.total_cost)),
     h('td', { class: 'ask right' }, priceCell(i)),
     daysCell(i));
 
@@ -477,7 +493,7 @@ async function viewInventory(main) {
       h('td', { class: 'cat' }, first.category),
       h('td', { class: 'st' }, statuses.map((s) => h('span', { class: 'badge st-' + s }, statuses.length > 1 ? `${list.filter((i) => i.status === s).length} ${s}` : s))),
       h('td', { class: 'qty right' }, list.length),
-      h('td', { class: 'cost right' }, moneyRange(list.map((i) => i.cost))),
+      h('td', { class: 'cost right' }, moneyRange(list.map((i) => i.total_cost))),
       h('td', { class: 'ask right' }, moneyRange(list.map((i) => fullySold(i) ? i.sold_total : i.asking_price))),
       daysCell(list.reduce((a, b) => (b.days_in_stock || 0) > (a.days_in_stock || 0) ? b : a)));
     const childRow = (i) => h('tr', { class: 'child', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
@@ -487,7 +503,7 @@ async function viewInventory(main) {
       h('td', { class: 'cat' }),
       h('td', { class: 'st' }, badge(i.status)),
       h('td', { class: 'qty right' }),
-      h('td', { class: 'cost right' }, money(i.cost)),
+      h('td', { class: 'cost right' }, money(i.total_cost)),
       h('td', { class: 'ask right' }, priceCell(i)),
       daysCell(i));
     return open ? [head, ...list.map(childRow)] : [head];
@@ -510,7 +526,7 @@ async function viewInventory(main) {
       onchange: (e) => { list.forEach((i) => e.target.checked ? selected.add(i.id) : selected.delete(i.id)); renderRows(); } });
     const head = h('thead', {}, h('tr', {}, h('th', { class: 'th-sel' }, allBox), h('th', {}), h('th', {}, 'Item'), h('th', {}, 'Category'),
       h('th', {}, 'Status'), h('th', { class: 'right' }, 'Qty'), h('th', { class: 'right' }, 'Cost'), h('th', { class: 'right' }, 'Price'), h('th', { class: 'right' }, 'Days')));
-    const searching = F.q.trim() !== '';                         // a search opens the groups: you are looking for one of them
+    const searching = F.q.trim() !== '' || F.check !== '';       // a search opens the groups: you are looking for one of them
     results.append(h('table', {}, head, h('tbody', {}, [...groups].flatMap(([key, g]) => (g.length > 1 ? groupRows(key, g, searching || OPEN.has(key)) : itemRow(g[0]))))));
   }
 
@@ -521,7 +537,7 @@ async function viewInventory(main) {
       h('option', { value: '' }, 'All categories'), S.meta.categories.map((c) => h('option', { value: c.id }, c.name))),
     h('select', { 'aria-label': 'Sort', class: 'filter', value: F.sort, onchange: (e) => { F.sort = e.target.value; renderRows(); } },
       Object.entries(SORTS).map(([k, v]) => h('option', { value: k }, v[0]))));
-  main.append(header, tabBar, controls, bulk, results);
+  main.append(header, tabBar, controls, checkBar, bulk, results);
   renderRows();
 }
 
@@ -535,7 +551,7 @@ function openBulkModal(items) {
     h('div', { class: 'grid' },
       field('Status', h('select', { onchange: set('status') }, h('option', { value: '' }, 'No change'), S.meta.manual_statuses.map((s) => h('option', { value: s }, cap(s))))),
       condList ? field('Condition', h('select', { onchange: set('condition_id') }, h('option', { value: '' }, 'No change'), sortedOptions(condList, false).map((o) => h('option', { value: o.id }, o.value)))) : null,
-      amount('Asking price (each)', 'asking_price'), amount('Lowest offer (each)', 'min_offer'), amount('Cost paid (each)', 'cost'),
+      amount('Asking price (each)', 'asking_price'), amount('Lowest offer (each)', 'min_offer'), amount('Cost paid (each)', 'cost'), amount('Other costs (each)', 'other_cost'),
       field('Location / shelf', h('input', { type: 'text', maxlength: '300', placeholder: 'No change', oninput: set('location') }))));
   modal(`Change ${items.length} item${items.length === 1 ? '' : 's'}`, content, [{ label: 'Apply', primary: true, run: async () => {
     if (!Object.keys(v).length) { toast('Fill in what you want to change first', true); return false; }
@@ -564,12 +580,12 @@ async function viewItem(main, id) {
   const lastCat = Number((() => { try { return localStorage.getItem('lastCategory'); } catch (e) { return null; } })());
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
-    cost: item.cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
+    cost: item.cost ?? '', other_cost: item.other_cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
     serial: item.serial, location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
-    condition_id: null, cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
+    condition_id: null, cost: '', other_cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
     date_acquired: today(), notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
@@ -617,6 +633,7 @@ async function viewItem(main, id) {
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
       qtyField, serialField,
       field(each('Cost paid'), bind('cost', 'number', { step: 'any', min: 0 })),
+      field(each('Other costs'), bind('other_cost', 'number', { step: 'any', min: 0, placeholder: 'Parts, repairs, shipping to you' })),
       field(each('Asking price'), bind('asking_price', 'number', { step: 'any', min: 0 })),
       field(each('Lowest offer'), bind('min_offer', 'number', { step: 'any', min: 0 })),
       field('Location / shelf', bind('location')),
@@ -705,7 +722,7 @@ async function viewItem(main, id) {
       S.dirty = false;
       const problems = [];
       if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { problems.push('photos failed: ' + e.message); } }
-      if (several.length > 1) { try { await api('POST', `/api/items/${created.id}/copies`, { serials: several.slice(1) }); } catch (e) { problems.push('the others were not added: ' + e.message); } }
+      if (several.length > 1) { try { await api('POST', `/api/items/${created.id}/copies`, { serials: several.slice(1), other_cost: form.other_cost }); } catch (e) { problems.push('the others were not added: ' + e.message); } }
       await loadMeta();
       if (problems.length) toast('Item added, but ' + problems.join('; '), true); else toast(several.length > 1 ? `${several.length} entries added` : 'Item added');   // one message: a second toast would replace the first
       if (another) route(); else location.hash = `#/item/${created.id}`;
@@ -748,7 +765,7 @@ function sameModelCard(item) {
     others.length ? others.map((o) => h('div', { class: 'mini link', role: 'link', ...clickable(() => { location.hash = `#/item/${o.id}`; }) },
       h('div', { class: 'grow' }, h('div', { class: 'tag' }, tagAndSerial(o)), h('div', { class: 'sub' }, what(o).join(' · '))),
       h('span', { class: 'badge st-' + o.status }, o.status), h('span', {}, money(o.asking_price))))
-      : h('p', { class: 'muted' }, 'Every laptop is its own entry with its own asset tag. This copies the details, so you only type the serial numbers.'),
+      : h('p', { class: 'muted' }, 'Every piece is its own entry with its own asset tag. This copies the details, so you only type the serial numbers.'),
     h('button', { class: 'mt', onclick: () => { if (needSaved()) openCopiesModal(item); } }, icon('copy'), 'Add more like this'));
 }
 
@@ -756,7 +773,7 @@ const serialLines = (text) => text.split('\n').map((x) => x.trim()).filter(Boole
 function openCopiesModal(item) {
   const v = { cost: item.cost ?? '', date_acquired: today(), photos: item.photos.length > 0 };
   const box = h('textarea', { placeholder: 'One serial number per line. A scanner works too.' });
-  const content = h('div', {}, h('p', { class: 'muted' }, 'Each serial number becomes a new entry with its own asset tag. Specs, condition, prices and notes are copied from this one; change what is different afterwards.'),
+  const content = h('div', {}, h('p', { class: 'muted' }, 'Each serial number becomes a new entry with its own asset tag. Specs, condition, prices and notes are copied from this one (not its other costs); change what is different afterwards.'),
     field('Serial numbers (leave empty to add one without)', box),
     h('div', { class: 'grid mt' },
       field('Cost paid (each)', h('input', { type: 'number', step: 'any', min: '0', value: v.cost, oninput: (e) => { v.cost = e.target.value; } })),
@@ -790,12 +807,14 @@ function listingsCard(item) {
     box.innerHTML = '';
     box.append(h('h2', {}, 'Listings'));
     if (!item.listings.length) box.append(emptyState('Not listed anywhere yet.'));
-    item.listings.forEach((l) => box.append(h('div', { class: 'mini' },
+    item.listings.forEach((l) => box.append(h('div', { class: 'mini wrap' },
       h('b', {}, l.platform), h('span', { class: 'grow' }, safeUrl(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open listing ', icon('external')) : h('span', { class: 'muted' }, 'no link')),
-      h('span', {}, money(l.price)), l.active ? '' : h('span', { class: 'muted' }, 'ended'),
-      h('button', { class: 'small danger icon', title: 'Delete listing', 'aria-label': 'Delete listing', onclick: async () => {
-        if (!(await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?'))) return;
-        await guard(() => api('DELETE', `/api/listings/${l.id}`)); refresh(); } }, icon('trash')))));
+      l.active ? null : h('span', { class: 'badge' }, 'ended'), h('span', {}, money(l.price)),
+      h('span', { class: 'row-actions' },
+        h('button', { class: 'small', onclick: () => { if (needSaved()) openListingModal(l); } }, 'Edit'),
+        fullySold(item) ? null : h('button', { class: 'small', onclick: () => { if (needSaved()) change('PATCH', l, { active: !l.active }, l.active ? 'Listing ended' : 'Listed again'); } }, l.active ? 'End' : 'List again'),
+        h('button', { class: 'small danger icon', title: 'Delete listing', 'aria-label': 'Delete listing', onclick: async () => {
+          if (needSaved() && await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?')) change('DELETE', l, undefined, 'Listing deleted'); } }, icon('trash'))))));
     const plat = h('select', { 'aria-label': 'Platform' }, platforms.map((p) => h('option', { value: p.id }, p.name)));
     if (S.meta.settings.default_platform_id && platforms.some((p) => p.id === S.meta.settings.default_platform_id)) plat.value = S.meta.settings.default_platform_id;
     const price = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'Price', 'aria-label': 'Listing price', value: item.asking_price ?? '' });
@@ -807,9 +826,21 @@ function listingsCard(item) {
         if (ok) { toast('Listing added'); reload(); }
       } }, icon('plus'), 'Add listing')));
   }
-  async function refresh() { item.listings = (await api('GET', `/api/items/${item.id}`)).listings; render(); }
+  /* The item's status can change with it (the last listing ended: Listed -> Ready), so load the page again. */
+  async function change(method, l, body, message) {
+    if (await guard(() => api(method, `/api/listings/${l.id}`, body))) { toast(message); reload(); }
+  }
   render();
   return box;
+}
+
+function openListingModal(l) {
+  const price = h('input', { type: 'number', step: 'any', min: '0', value: l.price ?? '' });
+  const url = h('input', { type: 'url', value: l.url || '', placeholder: 'Optional' });
+  modal(`${l.platform} listing`, h('div', { class: 'grid' }, field('Price', price), field('Link', url, 'wide')), [{ label: 'Save', primary: true, run: async () => {
+    if (!(await guard(() => api('PATCH', `/api/listings/${l.id}`, { price: price.value, url: url.value })))) return false;
+    toast('Listing saved'); reload();
+  } }]);
 }
 
 /* ---------- sales: an item can have several (e.g. 10 RAM sticks sold in 3 orders) ---------- */
@@ -823,6 +854,8 @@ function salesCard(item) {
     h('div', { class: 'grow' }, h('div', { class: 'title' }, `${s.quantity} × ${s.platform || 'Unknown'} · ${money(s.sold_price)}`),
       h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
     h('span', { class: s.profit >= 0 ? 'good' : 'bad' }, `${money(s.profit)} profit`),
+    s.shipped ? null : h('button', { class: 'small', onclick: async () => {
+      if (needSaved() && await guard(() => api('PATCH', `/api/sales/${s.id}`, { shipped: true }))) { toast('Marked as shipped'); reload(); } } }, 'Mark shipped'),
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
     h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
       if (!needSaved() || !(await confirmDelete(item.quantity === 1 ? 'Delete this sale? It goes back into stock.' : 'Delete this sale? The pieces go back into stock.', 'Delete sale?'))) return;
@@ -856,10 +889,11 @@ function openSaleModal(item, sale) {
       feeIn.value = v.fee_amount;
     }
     const net = num(v.sold_price) + num(v.shipping_charged) - num(v.fee_amount) - num(v.shipping_cost);
-    const profit = net - num(item.cost) * num(v.quantity);
+    const cost = num(item.total_cost) * num(v.quantity);
+    const profit = net - cost;
     out.fee.textContent = money(v.fee_amount); out.net.textContent = money(net);
     out.profit.textContent = money(profit); out.profit.className = profit >= 0 ? 'good' : 'bad';
-    out.profitLabel.textContent = item.cost == null ? 'Profit (no cost entered!)' : `Profit (after ${money(num(item.cost) * num(v.quantity))} cost)`;
+    out.profitLabel.textContent = item.cost == null ? 'Profit (no cost entered!)' : `Profit (after ${money(cost)} cost)`;
   }
   const driver = (key) => (e) => { v[key] = e.target.value; manualFee = false; if (key === 'sold_price') priceTouched = true; recalc(); };
   const numIn = (key, label, extra) => h('label', { class: 'f' }, label, h('input', { type: 'number', step: 'any', min: '0', value: v[key], ...extra, oninput: driver(key) }));
@@ -907,20 +941,21 @@ function openSaleModal(item, sale) {
    DASHBOARD
    ===================================================================== */
 async function viewDashboard(main) {
-  const d = await api('GET', '/api/dashboard');
+  const [d, items] = await Promise.all([api('GET', '/api/dashboard'), api('GET', '/api/items')]);
   const kpi = (l, v, sub, cls) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v ' + (cls || '') }, v), sub ? h('div', { class: 'sub' }, sub) : null);
   const mini = (i, right) => h('div', { class: 'mini link', role: 'link', ...clickable(() => { location.hash = `#/item/${i.id}`; }) },
     i.cover ? h('img', { class: 'thumb sm', alt: '', src: '/photos/' + i.cover.thumb }) : h('div', { class: 'thumb sm ph' }, icon('camera')),
     h('div', { class: 'grow' }, h('div', { class: 'title' }, i.title), h('div', { class: 'sub' }, i.category)), right);
   const potential = d.stock.asking - d.stock.cost;
-  // append() would print the word "null" for a missing notice, so only build the ones that apply
-  const notices = [
-    d.stale_count ? notice(`${d.stale_count} item${d.stale_count > 1 ? 's have' : ' has'} been in stock for ${S.meta.settings.stale_days}+ days.`) : null,
-    d.missing_cost ? notice(`${d.missing_cost} sale${d.missing_cost > 1 ? 's have' : ' has'} no cost entered, so profit is overstated.`) : null,
-  ].filter(Boolean);
+  /* one line per problem; a click shows those items in Inventory. Nothing to fix = no card. */
+  const todo = Object.entries(CHECKS).map(([key, [words, test]]) => [key, words, items.filter(test).length]).filter(([, , n]) => n);
+  const attention = todo.length ? [h('div', { class: 'card' }, h('h2', {}, 'Needs attention'),
+    todo.map(([key, words, n]) => h('div', { class: 'mini link', role: 'link', ...clickable(() => {
+      Object.assign(F, { check: key, status: key === 'soldcost' ? 'all' : 'active', q: '', category: '' }); location.hash = '#/inventory'; }) },
+      h('span', { class: 'grow' }, `${plural(n, 'item')} ${words}`), icon('chevron-right'))))] : [];
 
   main.append(pageHeader('Dashboard', {}, h('a', { class: 'btn primary', href: '#/item/new' }, icon('plus'), 'Add item')),
-    ...notices,
+    ...attention,
     h('h2', { class: 'section-title' }, 'In stock'),
     h('div', { class: 'kpis' },
       kpi('Items in stock', d.stock.count, `${d.stock.units} units`),
@@ -928,7 +963,7 @@ async function viewDashboard(main) {
       kpi('Value at asking prices', money(d.stock.asking)),
       kpi('Potential gross margin', money(potential), 'asking − cost, before fees', potential >= 0 ? 'good' : 'bad')),
     h('div', { class: 'chips mb' }, Object.entries(d.stock.by_status).map(([s, c]) =>
-      h('button', { class: 'chip', onclick: () => { F.status = s; location.hash = '#/inventory'; } }, `${cap(s)}: ${c}`))),
+      h('button', { class: 'chip', onclick: () => { F.status = s; F.check = ''; location.hash = '#/inventory'; } }, `${cap(s)}: ${c}`))),
     h('h2', { class: 'section-title' }, 'This month'),
     h('div', { class: 'kpis' },
       kpi('Sales', d.month.count, `${d.month.units} unit${d.month.units === 1 ? '' : 's'}`), kpi('Revenue', money(d.month.revenue)), kpi('Fees', money(d.month.fees)),

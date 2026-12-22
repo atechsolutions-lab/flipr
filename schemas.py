@@ -32,6 +32,7 @@ class ItemCreate(Base):
     status: str = "acquired"
     condition_id: Optional[int] = None
     cost: Money = None
+    other_cost: Money = None                # parts, repairs, shipping to you (on top of cost)
     asking_price: Money = None
     min_offer: Money = None
     quantity: int = Field(default=1, ge=1, le=100_000)
@@ -49,6 +50,7 @@ class ItemUpdate(Base):
     status: Optional[str] = None
     condition_id: Optional[int] = None
     cost: Money = None
+    other_cost: Money = None                # parts, repairs, shipping to you (on top of cost)
     asking_price: Money = None
     min_offer: Money = None
     quantity: Optional[Annotated[int, Field(ge=1, le=100_000)]] = None
@@ -65,6 +67,7 @@ class ItemBulk(Base):
     status: Optional[str] = None
     condition_id: Optional[int] = None
     cost: Money = None
+    other_cost: Money = None                # parts, repairs, shipping to you (on top of cost)
     asking_price: Money = None
     min_offer: Money = None
     location: ShortText = None
@@ -75,6 +78,7 @@ class CopiesIn(Base):
     """POST /api/items/{id}/copies: one new item per serial ("" = no serial number)."""
     serials: Annotated[list[Annotated[str, Field(max_length=300)]], Field(min_length=1, max_length=200)]
     cost: Money = None                      # left out = same as the original
+    other_cost: Money = None                # left out = none: parts bought for one laptop are not in the others
     date_acquired: OptDate = None           # left out = same as the original
     photos: bool = True
 
@@ -115,6 +119,11 @@ class SaleIn(Base):
     fee_amount: Money = None                       # optional manual override of the whole fee
     sold_at: OptDate = None
     shipped: bool = False
+
+
+class SaleUpdate(Base):
+    """PATCH /api/sales/{id}: "Mark shipped" without opening the whole sale."""
+    shipped: bool
 
 
 # ---------------------------------------------------------------- settings: lists, categories, fields, platforms

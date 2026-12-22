@@ -19,6 +19,7 @@ SYNONYMS = {
     "condition": ["condition", "grade"],
     "quantity": ["quantity", "qty", "units", "count"],
     "cost": ["cost", "costeach", "paid", "purchaseprice", "buyprice", "boughtfor", "unitcost"],
+    "other_cost": ["othercost", "othercosts", "othercostseach", "partscost", "repaircost", "repairs"],
     "asking_price": ["askingprice", "asking", "askingeach", "price", "listprice", "listingprice", "sellprice", "askprice"],
     "min_offer": ["minoffer", "minimumoffer", "lowestoffer", "floor"],
     "serial": ["serial", "serialnumber", "sn", "serialno"],

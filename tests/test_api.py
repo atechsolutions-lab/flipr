@@ -601,3 +601,84 @@ def test_photo_download_without_photos_or_password_is_refused(client, make_item,
     assert client.get("/api/photos.zip", params={"ids": ""}).status_code == 404
     monkeypatch.setenv("APP_PASSWORD", "s3cret")
     assert client.get("/api/photos.zip", params={"ids": str(item["id"])}).status_code == 401
+
+
+# ---------------------------------------------------------------- other costs
+def test_other_costs_count_in_the_profit_and_the_money_tied_up(client, make_item):
+    before = client.get("/api/dashboard").json()["stock"]["cost"]
+    item = make_item(cost=150, other_cost="60.50")
+    assert (item["cost"], item["other_cost"], item["total_cost"]) == (150, 60.5, 210.5)
+    assert round(client.get("/api/dashboard").json()["stock"]["cost"] - before, 2) == 210.5
+    sold = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 300}).json()
+    assert (sold["sales"][0]["cost_basis"], sold["sales"][0]["profit"], sold["profit_total"]) == (210.5, 89.5, 89.5)
+    lot = make_item(quantity=4, cost=10, other_cost=1)                                    # per piece, like the cost
+    assert client.post(f"/api/items/{lot['id']}/sales", json={"quantity": 3, "sold_price": 60}).json()["sales"][0]["profit"] == 27
+
+
+def test_other_costs_alone_still_count_as_no_cost_entered(client, make_item):
+    item = make_item(cost=None, other_cost=20)
+    assert item["total_cost"] == 20 and make_item(cost=None)["total_cost"] is None
+    before = client.get("/api/dashboard").json()["missing_cost"]
+    assert client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 100}).json()["missing_cost"] is True
+    assert client.get("/api/dashboard").json()["missing_cost"] == before + 1
+
+
+def test_other_costs_in_copies_bulk_and_csv(client, make_item):
+    src = make_item(title="Battery swapped", serial="OC-0", cost=100, other_cost=60)
+    plain, mine = (client.post(f"/api/items/{src['id']}/copies", json=body).json()["ids"][0]
+                   for body in ({"serials": ["OC-1"]}, {"serials": ["OC-2"], "other_cost": 5}))
+    assert client.get(f"/api/items/{plain}").json()["other_cost"] is None                 # the new battery is not in the next laptop
+    assert client.get(f"/api/items/{mine}").json()["other_cost"] == 5
+    client.post("/api/items/bulk", json={"ids": [plain, mine], "other_cost": 7.25})
+    assert client.get(f"/api/items/{plain}").json()["total_cost"] == 107.25
+    p = client.post("/api/import/preview", files={"file": ("e.csv", client.get("/api/export.csv").content, "text/csv")}).json()
+    assert p["suggested"][p["headers"].index("Other costs each")] == "other_cost"
+
+
+# ---------------------------------------------------------------- quick buttons: end a listing, mark a sale as shipped
+def _list_it(client, item, meta, price):
+    r = client.post(f"/api/items/{item['id']}/listings", json={"platform_id": meta["platforms"][0]["id"], "price": price})
+    assert r.status_code == 200, r.text
+    return client.get(f"/api/items/{item['id']}").json()
+
+
+def test_ending_and_restarting_listings_moves_the_status_along(client, make_item, meta):
+    item = _list_it(client, _list_it(client, make_item(), meta, 200), meta, 210)
+    a, b = item["listings"]
+    now = lambda: client.get(f"/api/items/{item['id']}").json()
+    client.patch(f"/api/listings/{a['id']}", json={"price": 180, "url": "https://ebay.ca/1"})
+    assert (now()["listings"][0]["price"], now()["listings"][0]["url"], now()["listings"][0]["active"], now()["status"]) == (180, "https://ebay.ca/1", 1, "listed")
+    client.patch(f"/api/listings/{a['id']}", json={"active": False})
+    assert now()["status"] == "listed" and [l["active"] for l in now()["listings"]] == [0, 1]    # the other one still runs
+    client.patch(f"/api/listings/{b['id']}", json={"active": False})
+    assert now()["status"] == "ready"
+    client.patch(f"/api/listings/{a['id']}", json={"active": True})
+    assert now()["status"] == "listed"
+    client.delete(f"/api/listings/{a['id']}")
+    assert now()["status"] == "ready"
+
+
+def test_a_listing_you_ended_stays_ended_after_undoing_a_sale(client, make_item, meta):
+    item = _list_it(client, _list_it(client, make_item(), meta, 200), meta, 210)
+    client.patch(f"/api/listings/{item['listings'][0]['id']}", json={"active": False})
+    sold = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 200}).json()
+    assert [l["active"] for l in sold["listings"]] == [0, 0]                              # sold: nothing is for sale any more
+    back = client.delete(f"/api/sales/{sold['sales'][0]['id']}").json()
+    assert [l["active"] for l in back["listings"]] == [0, 1] and back["status"] == "listed"
+
+
+def test_mark_shipped_changes_nothing_else(client, make_item):
+    item = make_item()
+    sold = client.post(f"/api/items/{item['id']}/sales", json={"quantity": 1, "sold_price": 100, "fee_amount": 7.77, "sold_at": "2026-12-01"}).json()
+    r = client.patch(f"/api/sales/{sold['sales'][0]['id']}", json={"shipped": True}).json()
+    assert r["status"] == "shipped" and r["sales"][0] == {**sold["sales"][0], "shipped": True}
+    assert client.patch("/api/sales/999999", json={"shipped": True}).status_code == 404
+
+
+def test_the_condition_list_keeps_its_name(client, make_item):
+    lst = next(x for x in client.get("/api/meta").json()["lists"] if x["name"] == "Condition")
+    item = make_item(condition_id=lst["options"][0]["id"])
+    assert client.patch(f"/api/lists/{lst['id']}", json={"name": "Grade"}).status_code == 409
+    assert client.delete(f"/api/lists/{lst['id']}").status_code == 409
+    assert client.patch(f"/api/lists/{lst['id']}", json={"manual": True}).status_code == 200      # its other settings can change
+    assert client.patch(f"/api/items/{item['id']}", json={"notes": "still saves"}).status_code == 200

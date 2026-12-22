@@ -160,3 +160,27 @@ def test_v5_database_gets_asset_tags(tmp_path, monkeypatch):
     assert tags == {1: "FL-000001", 2: "FL-000002", 7: "FL-000007"}
     assert conn.execute("SELECT value FROM settings WHERE key = 'next_asset_no'").fetchone()[0] == "8"
     conn.close()
+
+
+def test_v10_database_gets_other_costs_and_keeps_listings(tmp_path, monkeypatch):
+    """v11: a new empty "other costs" column; listings that a sale had switched off are "on" again (the item is sold, so they still show as ended)."""
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "inventory.db"))
+    monkeypatch.setattr(db, "PHOTO_DIR", str(tmp_path / "photos"))
+    db.init_db()
+    raw = sqlite3.connect(db.DB_PATH)
+    raw.execute("ALTER TABLE items DROP COLUMN other_cost_cents")            # make it look like v10
+    raw.execute("INSERT INTO items (id, title, category_id, status, cost_cents, asset_tag) VALUES (1, 'Sold', 1, 'sold', 5000, 'FL-1'), (2, 'Ended', 1, 'ready', NULL, 'FL-2')")
+    raw.execute("INSERT INTO listings (item_id, platform_id, active) VALUES (1, 1, 0), (2, 1, 0)")
+    raw.execute("PRAGMA user_version = 10")
+    raw.commit()
+    raw.close()
+
+    db.init_db()
+
+    assert (tmp_path / "inventory.db.v10.bak").exists()
+    conn = db.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert [tuple(r) for r in conn.execute("SELECT cost_cents, other_cost_cents FROM items ORDER BY id")] == [(5000, None), (None, None)]
+    assert [r[0] for r in conn.execute("SELECT active FROM listings ORDER BY item_id")] == [1, 0]
+    conn.close()

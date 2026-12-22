@@ -4,6 +4,16 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.2.0
+### Added
+- Dashboard: "Needs attention" lists what is missing or odd (no cost, no photos, lowest offer above the asking price, in stock too long, sold without a cost). Click a line to see just those items in Inventory.
+- "Other costs" on every item, for parts, repairs or shipping you paid. Profit, the cost in Inventory and the money tied up count both. "Add more like this" does not copy it. Also in "Change...", the CSV export and the CSV import. Schema v11.
+- Listings: "Edit" changes the price or link, "End" and "List again" stop and restart one. When the last listing ends, the item goes from Listed to Ready.
+- Sales: "Mark shipped" without opening the sale.
+### Fixed
+- A listing you ended yourself stays ended when you delete a sale.
+- The "Condition" list can no longer be renamed or deleted. After that, items with a condition could not be saved.
+
 ## 2.1.0
 ### Added
 - "Download photos": all photos of an item (on its page), or of the ticked items in Inventory, in one zip. Several items get a folder each, named after the asset tag and title. The cover photo comes first.

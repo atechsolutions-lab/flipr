@@ -15,7 +15,7 @@ calculation. Responsive: works on desktop and phone.
 - Listings per platform (eBay.ca, Facebook, …) with links
 - **Partial-quantity sales:** sell 4 of 10 RAM sticks now and the rest later; stock and status follow automatically
 - Live fee, net proceeds and profit when recording a sale (money stored as whole cents — no rounding drift)
-- Dashboard: stock value, monthly sales/profit, oldest unsold, per-platform totals, warning for sales with no cost entered
+- Dashboard: a list of what needs attention (no cost, no photos...), stock value, monthly sales/profit, oldest unsold, per-platform totals
 - "Copy listing text" and "✨ Auto" title from the specs
 - CSV export (opens correctly in Excel, accents included); optional password; installable as a phone home-screen app
 - One SQLite file + a photos folder. Warns before you leave a form with unsaved changes.
@@ -85,7 +85,7 @@ Data goes to `./data` (override with the `DATA_DIR` environment variable).
   Sold/Shipped are never set by hand — record or delete a sale instead.
 - Cost, asking price and lowest offer are **per piece**; a sale's price is the **total** received for the pieces in that sale.
 - Fee = (sold price + shipping paid by buyer) × fee % + fixed fee (you can type your own total per sale).
-- Profit = sold price + shipping paid by buyer − fees − your shipping cost − (cost × pieces sold).
+- Profit = sold price + shipping paid by buyer − fees − your shipping cost − ((cost + other costs) × pieces sold). *Other costs* are parts, repairs or shipping you paid to get the item.
 
 ## Versions
 The running version is shown in **Settings → Data** (and in `/docs`). It comes from the `VERSION` file; what changed is in [CHANGELOG.md](CHANGELOG.md).
@@ -118,7 +118,7 @@ Interactive API docs are available at `/docs`.
 ```
 main.py          FastAPI app: JSON API + serves the UI
 schemas.py       request validation (pydantic)
-db.py            SQLite schema, migrations (v1→v10), connection helper, first-run seed data
+db.py            SQLite schema, migrations (v1→v11), connection helper, first-run seed data
 money.py         dollars <-> cents helpers
 csv_import.py      CSV parsing helpers for the importer
 VERSION           app version (MAJOR.MINOR.PATCH), see CHANGELOG.md

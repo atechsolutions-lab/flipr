@@ -201,6 +201,11 @@ def meta():
 
 
 # ------------------------------------------------------------------ lists + dropdown options
+def is_condition_list(name):
+    """An item's condition comes from the list with this name, so that list can't be renamed or deleted."""
+    return name.strip().lower() == "condition"
+
+
 @app.post("/api/lists")
 def create_list(body: sc.ListCreate):
     with db.session() as conn:
@@ -213,8 +218,10 @@ def create_list(body: sc.ListCreate):
 @app.patch("/api/lists/{list_id}")
 def update_list(list_id: int, body: sc.ListUpdate):
     with db.session() as conn:
-        need(conn, "SELECT id FROM lists WHERE id=?", (list_id,), "List")
+        row = need(conn, "SELECT name FROM lists WHERE id=?", (list_id,), "List")
         if body.name is not None:
+            if is_condition_list(row["name"]) and not is_condition_list(body.name):
+                raise HTTPException(409, "Every item uses this list for its condition, so it keeps the name Condition.")
             if one(conn, "SELECT id FROM lists WHERE name=? AND id<>?", (body.name, list_id)):
                 raise HTTPException(409, "A list with that name already exists")
             conn.execute("UPDATE lists SET name=? WHERE id=?", (body.name, list_id))
@@ -226,6 +233,9 @@ def update_list(list_id: int, body: sc.ListUpdate):
 @app.delete("/api/lists/{list_id}")
 def delete_list(list_id: int):
     with db.session() as conn:
+        row = one(conn, "SELECT name FROM lists WHERE id=?", (list_id,))
+        if row and is_condition_list(row["name"]):
+            raise HTTPException(409, "Every item uses this list for its condition, so it can't be deleted.")
         if one(conn, "SELECT id FROM fields WHERE list_id=?", (list_id,)):
             raise HTTPException(409, "This list is used by a field. Delete or change that field first.")
         conn.execute("DELETE FROM lists WHERE id=?", (list_id,))
@@ -542,7 +552,7 @@ def delete_platform(pid: int):
 
 
 # ------------------------------------------------------------------ items
-MONEY_COLS = (("cost", "cost_cents"), ("asking_price", "asking_cents"), ("min_offer", "min_offer_cents"))
+MONEY_COLS = (("cost", "cost_cents"), ("other_cost", "other_cost_cents"), ("asking_price", "asking_cents"), ("min_offer", "min_offer_cents"))
 
 
 def sanitize_specs(conn, category_id, specs):
@@ -594,7 +604,7 @@ def build_item(conn, data, existing=None):
     condition_id = get("condition_id") or None
     if condition_id:   # a condition must come from the Condition list
         row = one(conn, "SELECT l.name FROM list_options o JOIN lists l ON l.id=o.list_id WHERE o.id=?", (condition_id,))
-        if not row or row["name"].lower() != "condition":
+        if not row or not is_condition_list(row["name"]):
             raise HTTPException(400, "Condition must be chosen from the Condition list")
     specs_in = data["specs"] if data.get("specs") is not None else json.loads(ex.get("specs") or "{}")
     when = data.get("date_acquired") or ex.get("date_acquired") or date.today()
@@ -609,6 +619,23 @@ def build_item(conn, data, existing=None):
     return out
 
 
+def running_listing(conn, item_id):
+    return one(conn, "SELECT id FROM listings WHERE item_id=? AND active=1", (item_id,))
+
+
+def sync_listed(conn, item_id):
+    """After a listing is ended, started again or deleted: "listed" means that at least one is running."""
+    status = one(conn, "SELECT status FROM items WHERE id=?", (item_id,))["status"]
+    running = running_listing(conn, item_id)
+    if status == "listed" and not running:
+        status = "ready"
+    elif status in ("acquired", "ready") and running:
+        status = "listed"
+    else:
+        return
+    conn.execute("UPDATE items SET status=?, updated_at=? WHERE id=?", (status, now(), item_id))
+
+
 def sync_status(conn, item_id):
     """Keep the item's status in step with its sales: sold out -> sold/shipped, units back -> in stock."""
     item = one(conn, "SELECT status, quantity FROM items WHERE id=?", (item_id,))
@@ -616,11 +643,8 @@ def sync_status(conn, item_id):
     units = sum(s["quantity"] for s in sales)
     if sales and units >= item["quantity"]:
         status = "shipped" if all(s["shipped"] for s in sales) else "sold"
-        conn.execute("UPDATE listings SET active=0 WHERE item_id=?", (item_id,))
     elif item["status"] in ("sold", "shipped"):
-        has_listing = one(conn, "SELECT id FROM listings WHERE item_id=?", (item_id,))
-        status = "listed" if has_listing else "ready"
-        conn.execute("UPDATE listings SET active=1 WHERE item_id=?", (item_id,))
+        status = "listed" if running_listing(conn, item_id) else "ready"
     else:
         return
     conn.execute("UPDATE items SET status=?, updated_at=? WHERE id=?", (status, now(), item_id))
@@ -725,6 +749,7 @@ def add_copies(item_id: int, body: sc.CopiesIn):
         row["status"] = src["status"] if src["status"] in OPEN_STATUSES else get_settings(conn)["default_status"]
         if "cost" in body.model_fields_set:
             row["cost_cents"] = to_cents(body.cost)
+        row["other_cost_cents"] = to_cents(body.other_cost)
         if body.date_acquired:
             row["date_acquired"] = body.date_acquired.isoformat()
         photos = rows(conn, "SELECT filename, thumb, sort, is_cover FROM photos WHERE item_id=? ORDER BY sort, id", (item_id,)) if body.photos else []
@@ -812,7 +837,9 @@ def load_items(conn, item_id=None, internal=False):
         sales.setdefault(s["item_id"], []).append(s)
     today = date.today()
     for it in items:
-        cost_c, ask_c = it.pop("cost_cents"), it.pop("asking_cents")
+        cost_c, other_c, ask_c = it.pop("cost_cents"), it.pop("other_cost_cents"), it.pop("asking_cents")
+        total_c = None if cost_c is None and other_c is None else (cost_c or 0) + (other_c or 0)       # what one piece cost you in all
+        it["other_cost"], it["total_cost"] = to_dollars(other_c), to_dollars(total_c)
         it["cost"], it["asking_price"], it["min_offer"] = to_dollars(cost_c), to_dollars(ask_c), to_dollars(it.pop("min_offer_cents"))
         specs = json.loads(it["specs"] or "{}")
         it["specs"] = specs
@@ -828,10 +855,12 @@ def load_items(conn, item_id=None, internal=False):
         it["photos"] = photos.get(it["id"], [])
         it["cover"] = next((p for p in it["photos"] if p["is_cover"]), it["photos"][0] if it["photos"] else None)
         it["listings"] = listings.get(it["id"], [])
+        for l in it["listings"]:                               # the column is what you chose; once everything is sold nothing is for sale any more
+            l["active"] = 1 if l["active"] and it["status"] not in ("sold", "shipped") else 0
 
         pub_sales, cents_sales = [], []
         for s in sales.get(it["id"], []):
-            pub, m = sale_out(s, cost_c)
+            pub, m = sale_out(s, total_c)
             pub_sales.append(pub)
             cents_sales.append(dict(m, sale_id=s["id"], quantity=s["quantity"], sold_at=s["sold_at"], platform=s["platform"]))
         it["sales"] = pub_sales
@@ -851,7 +880,7 @@ def load_items(conn, item_id=None, internal=False):
         except ValueError:
             it["days_in_stock"] = None
         if internal:
-            it["_c"] = {"cost": cost_c, "asking": ask_c, "sales": cents_sales}
+            it["_c"] = {"cost": total_c, "asking": ask_c, "sales": cents_sales}
     return items
 
 
@@ -1072,13 +1101,18 @@ def update_listing(listing_id: int, body: sc.ListingUpdate):
                      (body.url if "url" in sent else l["url"],
                       to_cents(body.price) if "price" in sent else l["price_cents"],
                       (1 if body.active else 0) if body.active is not None else l["active"], listing_id))
+        if body.active is not None:
+            sync_listed(conn, l["item_id"])
         return {"ok": True}
 
 
 @app.delete("/api/listings/{listing_id}")
 def delete_listing(listing_id: int):
     with db.session() as conn:
-        conn.execute("DELETE FROM listings WHERE id=?", (listing_id,))
+        l = one(conn, "SELECT item_id FROM listings WHERE id=?", (listing_id,))
+        if l:
+            conn.execute("DELETE FROM listings WHERE id=?", (listing_id,))
+            sync_listed(conn, l["item_id"])
         return {"ok": True}
 
 
@@ -1128,6 +1162,15 @@ def update_sale(sale_id: int, body: sc.SaleIn):
         return load_items(conn, item["id"])[0]
 
 
+@app.patch("/api/sales/{sale_id}")
+def mark_shipped(sale_id: int, body: sc.SaleUpdate):
+    with db.session() as conn:
+        sale = need(conn, "SELECT item_id FROM sales WHERE id=?", (sale_id,), "Sale")
+        conn.execute("UPDATE sales SET shipped=? WHERE id=?", (1 if body.shipped else 0, sale_id))
+        sync_status(conn, sale["item_id"])
+        return load_items(conn, sale["item_id"])[0]
+
+
 @app.delete("/api/sales/{sale_id}")
 def delete_sale(sale_id: int):
     with db.session() as conn:
@@ -1172,7 +1215,7 @@ def dashboard():
         "month": totals(month),
         "all_time": totals(all_sales),
         "by_platform": {name: totals(group) for name, group in by_platform.items()},
-        "missing_cost": sum(1 for i, _ in all_sales if i["_c"]["cost"] is None),
+        "missing_cost": sum(1 for i, _ in all_sales if i["missing_cost"]),
         "stale_count": sum(1 for i in stock if (i["days_in_stock"] or 0) >= stale_days),
         "oldest": [slim(i) for i in sorted(stock, key=lambda i: -(i["days_in_stock"] or 0))[:5]],
         "recent_sales": [dict(slim(i), sale=public_sale(i, m)) for i, m in recent],
@@ -1192,13 +1235,14 @@ def export_csv():
         field_labels = [f["label"] for f in rows(conn, "SELECT label FROM fields ORDER BY id")]
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Asking each",
+    w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Other costs each", "Asking each",
                 "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Fees", "Shipping cost", "Profit"] + field_labels)
     for i in items:
         sold = i["sales"]
         spec_by_label = {x["label"]: x["value"] for x in i["spec_text"]}
         w.writerow([i["id"], csv_safe(i["asset_tag"]), csv_safe(i["title"]), csv_safe(i["category"]), i["status"], csv_safe(i["condition"]), i["quantity"],
                     i["units_sold"], i["remaining"], i["cost"] if i["cost"] is not None else "",
+                    i["other_cost"] if i["other_cost"] is not None else "",
                     i["asking_price"] if i["asking_price"] is not None else "", i["min_offer"] if i["min_offer"] is not None else "",
                     csv_safe(i["serial"]), csv_safe(i["location"]), i["date_acquired"] or "",
                     csv_safe(i["notes"]),
@@ -1230,7 +1274,7 @@ def data_info():
 # ------------------------------------------------------------------ CSV import (Settings > Data)
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
 BASE_TARGETS = [("title", "Title"), ("asset_tag", "Asset tag"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
-                ("quantity", "Quantity"), ("cost", "Cost each"), ("asking_price", "Asking price each"),
+                ("quantity", "Quantity"), ("cost", "Cost each"), ("other_cost", "Other costs each"), ("asking_price", "Asking price each"),
                 ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
                 ("date_acquired", "Date acquired"), ("notes", "Notes")]
 MAX_PER_ROW = 500                                              # most laptops one row can stand for
@@ -1379,7 +1423,7 @@ def run_import(conn, data, mapping, default_category_id):
 
             bodies = [sc.ItemCreate(
                 title=title, asset_tag=cell("asset_tag") if k == 0 else None, category_id=category_id, status=status, condition_id=condition_id,
-                cost=ci.parse_number(cell("cost"), "Cost"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
+                cost=ci.parse_number(cell("cost"), "Cost"), other_cost=ci.parse_number(cell("other_cost"), "Other costs"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
                 min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=quantity,
                 serial=x, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),
                 specs=specs) for k, x in enumerate(new)]                     # the row's tag goes to its first laptop
