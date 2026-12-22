@@ -2,7 +2,7 @@
    Views: inventory, item form, dashboard (settings lives in settings.js). */
 'use strict';
 
-const S = { meta: null, dirty: false, hash: null, restoring: false };   // app-wide state
+const S = { meta: null, dirty: false, flush: null, hash: null, restoring: false };   // app-wide state (flush: saves the open item now, see viewItem)
 const $main = () => document.getElementById('main');
 const CURRENCY_LOCALES = { CAD: 'en-CA', USD: 'en-US', EUR: 'en-IE', GBP: 'en-GB', AUD: 'en-AU' };   // sets the symbol style/position
 let moneyFmt = { code: null, fmt: null };                                   // formatter is rebuilt only when the currency setting changes
@@ -62,6 +62,7 @@ const ICONS = {
   alert: 'M12 9v4 M12 17h.01 M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
   upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12',
   download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+  check: 'M20 6L9 17l-5-5',
   star: 'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.3-6.2 3.3L7 14.2 2 9.3l6.9-1z',
   x: 'M18 6L6 18 M6 6l12 12',
   up: 'M12 19V5 M5 12l7-7 7 7',
@@ -111,8 +112,8 @@ const clickable = (go) => ({ onclick: go, tabindex: '0',
   onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go(); } } });
 
 /* ---------- API + feedback ---------- */
-async function api(method, url, body) {
-  const opts = { method, headers: {} };
+async function api(method, url, body, more) {
+  const opts = { method, headers: {}, ...more };
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const res = await fetch(url, opts);
   if (!res.ok) throw new Error(await errorText(res));
@@ -224,7 +225,7 @@ const conditionList = () => S.meta.lists.find((l) => l.name.toLowerCase() === 'c
 /* Type-to-search dropdown. If the typed text is not in the list you can add it right there. */
 let comboCount = 0;
 function combo(listId, value, onChange) {
-  const list = listById(listId);
+  const list = () => listById(listId);                // looked up each time: auto save loads the lists again while the form stays open
   const id = 'combo' + (++comboCount);
   let current = value || null;
   const input = h('input', { type: 'text', placeholder: 'Select or type to add…', autocomplete: 'off', role: 'combobox',
@@ -234,7 +235,7 @@ function combo(listId, value, onChange) {
   const menu = h('div', { class: 'menu', id: id + '-menu', role: 'listbox', hidden: true });
   const wrap = h('div', { class: 'combo' }, input, clear, menu);
   let hi = -1, shown = [];
-  const label = (oid) => (list.options.find((o) => o.id === oid) || {}).value || '';
+  const label = (oid) => (list().options.find((o) => o.id === oid) || {}).value || '';
   input.value = label(current);
 
   const setOpen = (open) => { menu.hidden = !open; input.setAttribute('aria-expanded', open ? 'true' : 'false'); };
@@ -245,14 +246,14 @@ function combo(listId, value, onChange) {
   async function addNew(text) {
     const opt = await guard(() => api('POST', `/api/lists/${listId}/options`, { value: text }));
     if (!opt) return;
-    const existing = list.options.find((o) => o.id === opt.id);
-    if (existing) existing.archived = 0; else list.options.push(opt);
+    const existing = list().options.find((o) => o.id === opt.id);
+    if (existing) existing.archived = 0; else list().options.push(opt);
     pick(opt.id);
   }
   function render(q) {
     q = q.trim().toLowerCase();
     menu.innerHTML = ''; shown = []; hi = -1;
-    const all = sortedOptions(list, false);
+    const all = sortedOptions(list(), false);
     const rows = [];
     if (!q) {
       all.forEach((o) => rows.push({ o }));
@@ -324,22 +325,24 @@ async function route() {
   $main().classList.remove('busy');
   $main().replaceChildren(...view.childNodes);
   window.scrollTo(0, 0);
-  S.hash = hash; S.dirty = false;
+  S.hash = hash; S.dirty = false; S.flush = view.flush || null;
 }
 
 /* Re-render the current page (after a sale / listing change). */
 function reload() { route(); }
 
-/* Sales and listings refresh the whole page, which would throw away unsaved edits - so ask for a save first. */
-function needSaved() {
-  if (!S.dirty) return true;
-  toast('Save your changes to the details first, then try again.', true);
+/* Sales and listings refresh the whole page, which would throw away unsaved edits - so save those first. False = that did not work. */
+async function needSaved() {
+  if (!S.dirty || (S.flush && await S.flush())) return true;
+  toast('Your changes to the details could not be saved yet. The reason is at the bottom of the page.', true);
   return false;
 }
 
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', async () => {
   if (S.restoring) { S.restoring = false; return; }          // we just put the old hash back after a cancel
-  if (S.dirty && location.hash !== S.hash) {
+  if (S.dirty && S.flush) await S.flush();                   // save the last edits; what can't be saved is asked about below
+  if (S.dirty) {
+    if (location.hash === S.hash) return;                    // already back on the page while the save was being tried
     // put the old page back right away, then only go on if the user confirms
     const target = location.hash;
     S.restoring = true; location.hash = S.hash;
@@ -349,10 +352,12 @@ window.addEventListener('hashchange', () => {
   }
   route();
 });
-window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (S.dirty) { if (S.flush) S.flush(); e.preventDefault(); e.returnValue = ''; } });
 window.addEventListener('load', route);
-// pick up lists/platforms changed from another device when you come back to the tab
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.meta && !S.dirty) loadMeta().catch(() => {}); });
+// going to another app or tab: save now, a phone may close the page. Coming back: pick up lists/platforms changed from another device
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (S.dirty && S.flush) S.flush(); } else if (S.meta && !S.dirty) loadMeta().catch(() => {});
+});
 
 /* =====================================================================
    INVENTORY LIST
@@ -616,7 +621,8 @@ async function viewItem(main, id) {
     const n = serialLines(form.serial).length;
     serialHint.textContent = !item && isTracked() && n > 1 ? `${n} entries will be added, each with its own asset tag.` : '';
   }
-  const qtyField = field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1 }));
+  const qtyInput = bind('quantity', 'number', { min: Math.max(1, item ? item.units_sold : 1), step: 1, required: true });
+  const qtyField = field(item && item.units_sold ? `Quantity (${item.units_sold} sold)` : 'Quantity', qtyInput);
   const each = (text) => h('span', {}, text, h('span', { class: 'each' }, ' (each)'));      // "(each)" is only there for items with a quantity
   function syncKind() {                                                // after the category changes
     details.classList.toggle('single', isTracked());
@@ -627,7 +633,7 @@ async function viewItem(main, id) {
   const details = h('div', { class: 'card' }, h('h2', {}, 'Details'),
     h('div', { class: 'grid' },
       h('label', { class: 'f wide' }, 'Title', h('div', { class: 'inline' }, titleInput,
-        h('button', { type: 'button', title: 'Build the title from the specs below', onclick: () => { form.title = autoTitle(); titleInput.value = form.title; S.dirty = true; } }, icon('sparkles'), 'Auto'))),
+        h('button', { type: 'button', title: 'Build the title from the specs below', onclick: () => { titleInput.value = autoTitle(); titleInput.dispatchEvent(new Event('input', { bubbles: true })); } }, icon('sparkles'), 'Auto'))),
       field('Category', catSelect),
       field('Status', statusSelect),
       condList ? field('Condition', combo(condList.id, form.condition_id, (v) => { form.condition_id = v; })) : null,
@@ -637,18 +643,21 @@ async function viewItem(main, id) {
       field(each('Asking price'), bind('asking_price', 'number', { step: 'any', min: 0 })),
       field(each('Lowest offer'), bind('min_offer', 'number', { step: 'any', min: 0 })),
       field('Location / shelf', bind('location')),
-      field('Date acquired', bind('date_acquired', 'date')),
+      field('Date acquired', bind('date_acquired', 'date', { required: !!form.date_acquired })),        // a date can be changed, not emptied
       h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
 
   syncKind();
 
   /* --- category specific fields, rebuilt when the category changes --- */
   const specsBox = h('div', { class: 'card' });
+  const typed = { ...form.specs };                          // also the values of categories you switched away from: picked the wrong one? Going back brings them back
+  let shownKeys = [];
   function renderSpecs() {
     const c = cat();
-    // keep only values that still make sense for this category
-    const keep = {}; c.fields.forEach((f) => { if (form.specs[f.key] !== undefined) keep[f.key] = form.specs[f.key]; });
-    form.specs = keep;
+    shownKeys.forEach((k) => { if (form.specs[k] === undefined) delete typed[k]; else typed[k] = form.specs[k]; });
+    shownKeys = c.fields.map((f) => f.key);
+    form.specs = {};                                        // only what makes sense for this category
+    shownKeys.forEach((k) => { if (typed[k] !== undefined) form.specs[k] = typed[k]; });
     specsBox.innerHTML = '';
     specsBox.append(h('h2', {}, `${c.name} specs`),
       c.fields.length ? h('div', { class: 'grid' }, c.fields.map((f) => specControl(f, form.specs))) : emptyState('No extra fields yet — add some under Settings → Categories.'));
@@ -704,20 +713,17 @@ async function viewItem(main, id) {
   }
   renderPhotos();
 
-  /* --- save --- */
+  /* --- save a new item (one that exists saves itself, see below) --- */
   let saving = false;                                       // stops a double click saving the item twice
-  async function save(another) {
+  async function saveNew(another) {
     if (saving) return;
     if (!form.title.trim()) { toast('Give the item a title first', true); titleInput.focus(); return; }
-    const several = !item && isTracked() ? serialLines(form.serial) : [];      // the first one is this item, the others are copied from it
+    const several = isTracked() ? serialLines(form.serial) : [];      // the first one is this item, the others are copied from it
     const twice = several.find((x, n) => several.findIndex((y) => y.toLowerCase() === x.toLowerCase()) !== n);
     if (twice) { toast(`Serial number ${twice} is in the list twice`, true); return; }
     saving = true;
     await guard(async () => {
-      const body = { ...form, condition_id: form.condition_id || null };
-      if (!item) body.serial = isTracked() ? several[0] || '' : form.serial.trim();
-      if (soldOut) delete body.status;                      // sold/shipped follow the sales
-      if (item) { await api('PATCH', `/api/items/${item.id}`, body); S.dirty = false; await loadMeta(); toast('Saved'); route(); return; }
+      const body = { ...form, condition_id: form.condition_id || null, serial: isTracked() ? several[0] || '' : form.serial.trim() };
       const created = await api('POST', '/api/items', body);
       S.dirty = false;
       const problems = [];
@@ -731,31 +737,116 @@ async function viewItem(main, id) {
   }
 
   /* --- header + layout --- */
+  const badge = item ? h('span', { class: 'badge st-' + item.status }, item.status) : null;
   const header = pageHeader(item ? item.title : 'Add item',
-    { back: '#/inventory', badge: item ? h('span', { class: 'row-actions' }, h('span', { class: 'badge st-' + item.status }, item.status),
+    { back: '#/inventory', badge: item ? h('span', { class: 'row-actions' }, badge,
       h('button', { type: 'button', class: 'small', title: 'Copy the asset tag', 'aria-label': 'Copy asset tag ' + item.asset_tag,
         onclick: async () => { if (await copyText(item.asset_tag)) toast('Copied ' + item.asset_tag); } }, icon('copy'), h('span', { class: 'tag' }, item.asset_tag)),
       h('a', { class: 'btn small', href: '#/labels/' + item.id, title: 'Print a QR label' }, icon('printer'), 'Label')) : null });
-  const actions = h('div', { class: 'sticky' },
-    h('button', { class: 'primary', onclick: () => save(false) }, item ? 'Save changes' : 'Save item'),
-    item ? null : h('button', { onclick: () => save(true) }, 'Save & add another'),
-    item ? h('button', { onclick: () => guard(async () => {
-      const t = await api('GET', `/api/items/${item.id}/listing-text`); const full = t.title + '\n\n' + t.body;
-      if (await copyText(full)) toast('Listing text copied');
-      else { const ta = h('textarea', {}, full); modal('Listing text', ta); ta.select(); }
-    }) }, icon('copy'), 'Copy listing text') : null,
-    item ? h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Already sold', true); } }, icon('dollar'), 'Record sale') : null,
-    item ? h('span', { class: 'grow' }) : null,
-    item ? h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
-      await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete') : null);
-
   const left = h('div', {}, details, specsBox);
-  // any edit in the details/specs column means "unsaved changes"
   left.addEventListener('input', () => { S.dirty = true; });
   left.addEventListener('change', () => { S.dirty = true; });
   const right = h('div', {}, photosBox);
-  if (item) { right.append(listingsCard(item), salesCard(item)); if (isTracked()) right.append(sameModelCard(item)); }
-  main.append(header, h('div', { class: 'cols' }, left, right), actions);
+  if (!item) {
+    main.append(header, h('div', { class: 'cols' }, left, right), h('div', { class: 'sticky' },
+      h('button', { class: 'primary', onclick: () => saveNew(false) }, 'Save item'),
+      h('button', { onclick: () => saveNew(true) }, 'Save & add another')));
+    return;
+  }
+
+  /* --- the cards on the right: drawn again when auto save changed what they show, but never while you are using them --- */
+  const listings = listingsCard(item);
+  const liveCard = (build, shows) => {
+    const box = h('div', {}, build()); let was = JSON.stringify(shows());
+    box.update = () => {
+      const is = JSON.stringify(shows());
+      if (is !== was && !box.contains(document.activeElement)) { box.replaceChildren(build()); was = is; }
+    };
+    return box;
+  };
+  const sales = liveCard(() => salesCard(item), () => [item.sales, item.quantity, item.remaining, item.missing_cost]);
+  const same = liveCard(() => (isTracked() ? sameModelCard(item) : ''), () => [isTracked(), item.model, item.condition, item.spec_text, item.same_model]);
+  right.append(listings, sales, same);
+
+  /* --- auto save: a moment after you stop typing, and right away when you leave a field, the page or the app --- */
+  const copyOf = (x) => JSON.parse(JSON.stringify(x));
+  const asText = (v) => (v && typeof v === 'object' ? JSON.stringify(Object.entries(v).sort()) : String(v ?? ''));        // 12 and "12" are the same value
+  const differing = (from, to) => Object.fromEntries(Object.entries(from).filter(([k, v]) => asText(v) !== asText(to[k])));
+  const opened = copyOf(form);                              // for "Undo changes"
+  let saved = copyOf(form);                                 // what the server has. Only what differs is sent, so an old tab can't put back other fields
+  let timer, queue = Promise.resolve(true);
+  const saveText = h('span', { 'aria-live': 'polite' }), retry = h('button', { type: 'button', class: 'small', hidden: true, onclick: () => flush() }, 'Try again');
+  const undo = h('button', { type: 'button', class: 'small', hidden: true, onclick: undoAll }, icon('undo'), 'Undo changes');
+  let problem = false;
+  const say = (text, bad, again) => { problem = !!bad; saveText.className = bad ? 'bad' : 'muted'; saveText.replaceChildren(text === 'Saved' ? icon('check') : '', text); retry.hidden = !again; };
+  say('Changes save by themselves');
+
+  const later = (ms) => { clearTimeout(timer); timer = setTimeout(() => { if (left.isConnected) flush(); }, ms); };
+  const flush = () => { clearTimeout(timer); queue = queue.then(saveChanges); return queue; };    // one save at a time, in order; true = everything is saved
+  main.flush = flush;                                       // the router calls this before it leaves the page
+
+  async function saveChanges() {
+    const body = differing(form, saved);
+    if (soldOut) delete body.status;                        // sold/shipped follow the sales
+    if (!Object.keys(body).length) { S.dirty = false; if (problem) say('Saved'); return true; }
+    const wrong = left.querySelector('input:invalid');      // "12-" in a price, a quantity below what is sold...
+    if (!form.title.trim()) { say('Not saved: the item needs a title', true); return false; }
+    if (wrong) { say(`Not saved. ${wrong.closest('label').firstChild.textContent.replace(' (each)', '')}: ${wrong.validationMessage}`, true); return false; }
+    const sent = copyOf(body);
+    say('Saving…');
+    try {
+      const fresh = await api('PATCH', `/api/items/${item.id}`, body, { keepalive: true });   // keepalive: also arrives when the page is being closed
+      Object.assign(saved, sent);
+      await showSaved(fresh, sent);
+    } catch (e) {
+      const offline = e instanceof TypeError;               // fetch: no answer at all
+      say('Not saved: ' + (offline ? 'Flipr can\'t be reached' : e.message), true, true);
+      if (offline) later(5000);
+      return false;
+    }
+    if (Object.keys(differing(form, saved)).length) return saveChanges();         // you typed on in the meantime
+    S.dirty = false; undo.hidden = !Object.keys(differing(saved, opened)).length; say('Saved');
+    return true;
+  }
+
+  /* The page stays as it is (you may be typing); only what depends on the saved values is updated. */
+  async function showSaved(fresh, sent) {
+    if ('specs' in sent || 'category_id' in sent || 'condition_id' in sent) {       // other laptops may be "the same model" now, and the lists show recent values first
+      fresh = await api('GET', `/api/items/${item.id}`).catch(() => fresh); await loadMeta().catch(() => {});
+    }
+    Object.assign(item, fresh);
+    header.querySelector('h1').textContent = item.title;
+    if (left.isConnected) document.title = item.title + ' · Flipr';
+    badge.className = 'badge st-' + item.status; badge.textContent = item.status;
+    if (fullySold(item) !== soldOut) { saved = copyOf(form); S.dirty = false; route(); return; }     // the quantity was changed to exactly what is sold (or no longer is)
+    if (!soldOut && form.status === saved.status) { form.status = saved.status = item.status; statusSelect.value = item.status; }
+    listings.update(); sales.update(); same.update();
+  }
+
+  async function undoAll() {
+    if (!(await confirmModal('Put the details and specs back as they were when you opened this page?', { title: 'Undo changes?', confirmLabel: 'Undo' }))) return;
+    clearTimeout(timer); await queue;
+    const body = differing(opened, saved); if (soldOut) delete body.status;
+    if (Object.keys(body).length && !(await guard(() => api('PATCH', `/api/items/${item.id}`, body)))) return;
+    S.dirty = false; toast('Changes undone'); await loadMeta(); route();
+  }
+
+  // the quantity waits until you leave the field: half of a number can mean "sold out"
+  left.addEventListener('input', (e) => { if (e.target !== qtyInput) later(800); });
+  left.addEventListener('change', () => flush());
+
+  main.append(header, h('div', { class: 'cols' }, left, right), h('div', { class: 'sticky' },
+    h('button', { onclick: () => guard(async () => {
+      if (!(await needSaved())) return;
+      const t = await api('GET', `/api/items/${item.id}/listing-text`); const full = t.title + '\n\n' + t.body;
+      if (await copyText(full)) toast('Listing text copied');
+      else { const ta = h('textarea', {}, full); modal('Listing text', ta); ta.select(); }
+    }) }, icon('copy'), 'Copy listing text'),
+    h('button', { onclick: () => { if (item.remaining > 0) openSaleModal(item, null); else toast('Already sold', true); } }, icon('dollar'), 'Record sale'),
+    h('div', { class: 'save-state' }, saveText, retry, undo),
+    h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
+      clearTimeout(timer); await queue;
+      await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete')));
 }
 
 /* ---------- laptops of the same model: the others in stock or sold, and a quick way to add more ---------- */
@@ -766,7 +857,7 @@ function sameModelCard(item) {
       h('div', { class: 'grow' }, h('div', { class: 'tag' }, tagAndSerial(o)), h('div', { class: 'sub' }, what(o).join(' · '))),
       h('span', { class: 'badge st-' + o.status }, o.status), h('span', {}, money(o.asking_price))))
       : h('p', { class: 'muted' }, 'Every piece is its own entry with its own asset tag. This copies the details, so you only type the serial numbers.'),
-    h('button', { class: 'mt', onclick: () => { if (needSaved()) openCopiesModal(item); } }, icon('copy'), 'Add more like this'));
+    h('button', { class: 'mt', onclick: async () => { if (await needSaved()) openCopiesModal(item); } }, icon('copy'), 'Add more like this'));
 }
 
 const serialLines = (text) => text.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -803,6 +894,7 @@ async function uploadPhotos(itemId, files) {
 function listingsCard(item) {
   const box = h('div', { class: 'card' });
   const platforms = S.meta.platforms.filter((p) => !p.archived);          // archived platforms are not offered for new listings
+  let ownPrice = false;
   function render() {
     box.innerHTML = '';
     box.append(h('h2', {}, 'Listings'));
@@ -811,17 +903,18 @@ function listingsCard(item) {
       h('b', {}, l.platform), h('span', { class: 'grow' }, safeUrl(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open listing ', icon('external')) : h('span', { class: 'muted' }, 'no link')),
       l.active ? null : h('span', { class: 'badge' }, 'ended'), h('span', {}, money(l.price)),
       h('span', { class: 'row-actions' },
-        h('button', { class: 'small', onclick: () => { if (needSaved()) openListingModal(l); } }, 'Edit'),
-        fullySold(item) ? null : h('button', { class: 'small', onclick: () => { if (needSaved()) change('PATCH', l, { active: !l.active }, l.active ? 'Listing ended' : 'Listed again'); } }, l.active ? 'End' : 'List again'),
+        h('button', { class: 'small', onclick: async () => { if (await needSaved()) openListingModal(l); } }, 'Edit'),
+        fullySold(item) ? null : h('button', { class: 'small', onclick: async () => { if (await needSaved()) change('PATCH', l, { active: !l.active }, l.active ? 'Listing ended' : 'Listed again'); } }, l.active ? 'End' : 'List again'),
         h('button', { class: 'small danger icon', title: 'Delete listing', 'aria-label': 'Delete listing', onclick: async () => {
-          if (needSaved() && await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?')) change('DELETE', l, undefined, 'Listing deleted'); } }, icon('trash'))))));
+          if (await needSaved() && await confirmDelete(`Delete the ${l.platform} listing?`, 'Delete listing?')) change('DELETE', l, undefined, 'Listing deleted'); } }, icon('trash'))))));
     const plat = h('select', { 'aria-label': 'Platform' }, platforms.map((p) => h('option', { value: p.id }, p.name)));
     if (S.meta.settings.default_platform_id && platforms.some((p) => p.id === S.meta.settings.default_platform_id)) plat.value = S.meta.settings.default_platform_id;
-    const price = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'Price', 'aria-label': 'Listing price', value: item.asking_price ?? '' });
+    const price = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'Price', 'aria-label': 'Listing price', value: item.asking_price ?? '', oninput: () => { ownPrice = true; } });
+    box.update = () => { if (!ownPrice) price.value = item.asking_price ?? ''; };      // after an auto save: follow the asking price until you type your own
     const url = h('input', { type: 'url', placeholder: 'Listing link (optional)', 'aria-label': 'Listing link' });
     box.append(h('div', { class: 'grid mt' }, plat, price, h('div', { class: 'wide' }, url),
       h('button', { class: 'wide', onclick: async () => {
-        if (!needSaved()) return;
+        if (!(await needSaved())) return;
         const ok = await guard(() => api('POST', `/api/items/${item.id}/listings`, { platform_id: Number(plat.value), price: price.value, url: url.value }));
         if (ok) { toast('Listing added'); reload(); }
       } }, icon('plus'), 'Add listing')));
@@ -855,18 +948,18 @@ function salesCard(item) {
       h('div', { class: 'sub' }, `${fmtDate(s.sold_at)}${s.shipped ? ' · shipped' : ''} · fees ${money(s.fee_amount)}`)),
     h('span', { class: s.profit >= 0 ? 'good' : 'bad' }, `${money(s.profit)} profit`),
     s.shipped ? null : h('button', { class: 'small', onclick: async () => {
-      if (needSaved() && await guard(() => api('PATCH', `/api/sales/${s.id}`, { shipped: true }))) { toast('Marked as shipped'); reload(); } } }, 'Mark shipped'),
+      if (await needSaved() && await guard(() => api('PATCH', `/api/sales/${s.id}`, { shipped: true }))) { toast('Marked as shipped'); reload(); } } }, 'Mark shipped'),
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
     h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
-      if (!needSaved() || !(await confirmDelete(item.quantity === 1 ? 'Delete this sale? It goes back into stock.' : 'Delete this sale? The pieces go back into stock.', 'Delete sale?'))) return;
+      if (!(await needSaved()) || !(await confirmDelete(item.quantity === 1 ? 'Delete this sale? It goes back into stock.' : 'Delete this sale? The pieces go back into stock.', 'Delete sale?'))) return;
       await guard(() => api('DELETE', `/api/sales/${s.id}`)); toast('Sale removed'); reload(); } }, icon('trash')))));
   box.append(h('button', { class: 'primary mt', disabled: item.remaining <= 0, onclick: () => openSaleModal(item, null) }, icon('plus'), 'Record a sale'));
   return box;
 }
 
 /* The sale form (new or edit) with a live fee / profit preview. */
-function openSaleModal(item, sale) {
-  if (!needSaved()) return;
+async function openSaleModal(item, sale) {
+  if (!(await needSaved())) return;
   const platforms = S.meta.platforms.filter((p) => !p.archived || (sale && p.id === sale.platform_id));   // an old sale keeps its platform
   const maxQty = item.remaining + (sale ? sale.quantity : 0);
   const startPlat = sale ? platforms.find((p) => p.id === sale.platform_id)

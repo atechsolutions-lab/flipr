@@ -4,6 +4,14 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.4.0
+### Added
+- Auto save: changes to an item's details and specs save by themselves, a moment after you stop typing and when you leave the field, the page or the app. The bottom of the page says "Saved", or why it could not be saved. A new item is still added with "Save item".
+- "Undo changes" puts the details and specs back as they were when you opened the page.
+### Changed
+- Only the fields you changed are saved, so a page that was still open on another device no longer puts back old values.
+- Picking the wrong category no longer loses the specs: go back to the right one and they return.
+
 ## 2.3.0
 ### Added
 - Dashboard: "Listed now" is the value of the items you have listed, at their listing prices. An item listed on several sites counts once, at the lowest price; a listing without a price counts at the asking price.

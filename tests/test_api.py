@@ -603,6 +603,18 @@ def test_photo_download_without_photos_or_password_is_refused(client, make_item,
     assert client.get("/api/photos.zip", params={"ids": str(item["id"])}).status_code == 401
 
 
+# ---------------------------------------------------------------- auto save
+def test_saving_one_field_leaves_the_others_alone(client, make_item):
+    """Auto save sends only what you changed, so two devices can edit different fields of the same item."""
+    before = make_item(title="Two devices", serial="AS-1", cost=100, asking_price=300, location="A1", notes="old")
+    client.patch(f"/api/items/{before['id']}", json={"location": "B2"})
+    after = client.patch(f"/api/items/{before['id']}", json={"asking_price": "275.50"}).json()
+    changed = {k for k in before if k not in ("updated_at", "same_model") and before[k] != after[k]}
+    assert changed == {"location", "asking_price"} and (after["location"], after["asking_price"]) == ("B2", 275.5)
+    assert client.patch(f"/api/items/{before['id']}", json={"cost": ""}).json()["cost"] is None          # emptying a field is a change too
+    assert client.patch(f"/api/items/{before['id']}", json={"title": " "}).status_code == 422
+
+
 # ---------------------------------------------------------------- other costs
 def test_other_costs_count_in_the_profit_and_the_money_tied_up(client, make_item):
     before = client.get("/api/dashboard").json()["stock"]["cost"]
