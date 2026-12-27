@@ -717,3 +717,114 @@ def test_the_condition_list_keeps_its_name(client, make_item):
     assert client.delete(f"/api/lists/{lst['id']}").status_code == 409
     assert client.patch(f"/api/lists/{lst['id']}", json={"manual": True}).status_code == 200      # its other settings can change
     assert client.patch(f"/api/items/{item['id']}", json={"notes": "still saves"}).status_code == 200
+
+
+# ---------------------------------------------------------------- review of 2026-12-27 (v2.4.2)
+def option(client, name, value):
+    lst = next(l for l in client.get("/api/meta").json()["lists"] if l["name"] == name)
+    return client.post(f"/api/lists/{lst['id']}/options", json={"value": value}).json()["id"]
+
+
+def test_only_the_specs_that_are_sent_change(client, make_item, laptop):
+    ram = next(f["key"] for f in laptop["fields"] if f["label"] == "RAM")
+    it = make_item(specs={ram: option(client, "RAM size", "16GB"), "model": "Latitude"})
+    gb32 = option(client, "RAM size", "32GB")
+    client.patch(f"/api/items/{it['id']}", json={"specs": {ram: gb32}})                    # the PC
+    got = client.patch(f"/api/items/{it['id']}", json={"specs": {"model": "Latitude 7440"}}).json()      # an older page on the phone
+    assert got["specs"] == {ram: gb32, "model": "Latitude 7440"}
+    assert client.patch(f"/api/items/{it['id']}", json={"specs": {ram: None}}).json()["specs"] == {"model": "Latitude 7440"}
+    assert client.patch(f"/api/items/{it['id']}", json={"title": "New title"}).json()["specs"] == {"model": "Latitude 7440"}
+
+
+def test_a_merged_away_choice_is_refused_instead_of_emptying_the_field(client, make_item, laptop):
+    old, new = option(client, "Brand", "Old Brand Co"), option(client, "Brand", "New Brand Co")
+    it = make_item(specs={"brand": old})
+    assert client.post(f"/api/options/{old}/merge", json={"into_id": new}).status_code == 200
+    r = client.patch(f"/api/items/{it['id']}", json={"specs": {"brand": old}})
+    assert r.status_code == 400 and "no longer exists" in r.json()["detail"]
+    assert client.get(f"/api/items/{it['id']}").json()["specs"] == {"brand": new}
+    assert client.patch(f"/api/items/{it['id']}", json={"specs": {"brand": {"a": 1}}}).status_code == 400
+
+
+def test_nan_and_infinity_are_refused(client, make_item, laptop):
+    number = next(f["key"] for f in laptop["fields"] if f["type"] == "number")
+    it = make_item()
+    for bad in ("nan", "inf", "-Infinity"):
+        assert client.patch(f"/api/items/{it['id']}", json={"specs": {number: bad}}).status_code == 400
+        assert client.patch(f"/api/items/{it['id']}", json={"cost": bad}).status_code == 422
+        assert client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 1, "fee_pct": bad}).status_code == 422
+    assert client.get("/api/items").status_code == 200
+
+
+def test_two_sales_at_the_same_moment_cannot_both_take_the_last_piece(client, make_item):
+    import threading
+    for _ in range(5):
+        it, codes, start = make_item(), [], threading.Barrier(6)
+
+        def sell():
+            start.wait()
+            codes.append(client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 10}).status_code)
+        threads = [threading.Thread(target=sell) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert sorted(codes) == [200] + [400] * 5
+        assert client.get(f"/api/items/{it['id']}").json()["remaining"] == 0
+
+
+def test_items_added_at_the_same_moment_get_their_own_asset_tag(client, laptop):
+    import threading
+    got, start = [], threading.Barrier(8)
+
+    def add():
+        start.wait()
+        got.append(client.post("/api/items", json={"title": "Race", "category_id": laptop["id"]}))
+    threads = [threading.Thread(target=add) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert [r.status_code for r in got] == [200] * 8 and len({r.json()["asset_tag"] for r in got}) == 8
+
+
+def test_editing_a_sale_without_a_date_keeps_its_date(client, make_item):
+    it = make_item()
+    sale = client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 100, "sold_at": "2026-03-04"}).json()["sales"][0]
+    got = client.put(f"/api/sales/{sale['id']}", json={"sold_price": 90, "sold_at": ""}).json()["sales"][0]
+    assert got["sold_at"] == "2026-03-04" and got["sold_price"] == 90
+
+
+def test_this_month_leaves_out_a_sale_dated_next_month(client, make_item):
+    before = client.get("/api/dashboard").json()["month"]["count"]
+    client.post(f"/api/items/{make_item()['id']}/sales", json={"sold_price": 1, "sold_at": (date.today().replace(day=28) + timedelta(days=7)).isoformat()})
+    assert client.get("/api/dashboard").json()["month"]["count"] == before
+    client.post(f"/api/items/{make_item()['id']}/sales", json={"sold_price": 1})
+    assert client.get("/api/dashboard").json()["month"]["count"] == before + 1
+
+
+def test_export_has_the_shipping_paid_by_the_buyer(client, make_item):
+    import csv
+    it = make_item(title="Shipped export")
+    client.post(f"/api/items/{it['id']}/sales", json={"sold_price": 100, "shipping_charged": 15, "shipping_cost": 12, "fee_amount": 5})
+    row = next(r for r in csv.DictReader(io.StringIO(client.get("/api/export.csv").content.decode("utf-8-sig"))) if r["Title"] == "Shipped export")
+    paid = [float(row[c]) for c in ("Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Cost each", "Profit")]
+    assert paid[0] + paid[1] - paid[2] - paid[3] - paid[4] == paid[5]                       # the row adds up now
+
+
+def test_a_failed_restore_puts_the_photos_back(client, make_item, monkeypatch):
+    it = make_item()
+    client.post(f"/api/items/{it['id']}/photos", files={"files": ("a.jpg", jpeg(), "image/jpeg")})
+    backup, before = client.get("/api/backup.zip").content, sorted(os.listdir(db.PHOTO_DIR))
+    real, calls = os.rename, []
+
+    def rename(a, b):
+        if b == db.PHOTO_DIR:
+            calls.append(a)
+        if b == db.PHOTO_DIR and len(calls) == 1:                  # today's photos are out of the way, the ones from the backup can't be put in place
+            raise OSError("disk error")
+        real(a, b)
+    monkeypatch.setattr(main.os, "rename", rename)
+    try:
+        client.post("/api/restore", files={"file": ("b.zip", backup, "application/zip")})
+    except OSError:
+        pass
+    monkeypatch.setattr(main.os, "rename", real)
+    assert len(calls) == 2 and sorted(os.listdir(db.PHOTO_DIR)) == before
+    assert client.get(f"/api/items/{it['id']}").status_code == 200

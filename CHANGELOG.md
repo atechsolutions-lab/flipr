@@ -4,6 +4,25 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.4.2
+Fixes from a full review of the code. The database does not change.
+### Fixed
+- A price or number that is not finished ("12-") was saved as empty or 0 in the form for a new item, the sale window, "Change...", "Add more like this", listings and platform fees. Flipr now says which field is wrong and saves nothing.
+- Auto save sends only the specs you changed. A page still open on another device no longer puts back the old RAM or empties the brand after you merged two choices.
+- Items with a quantity show their serial numbers one per line again. The page glued them together, and saved that once you typed in the field.
+- Two sales of the last piece at the same moment: the second one is refused. Adding items at the same moment no longer fails now and then.
+- What you type in another field while a quantity change makes the item sold out is saved. Half of a quantity is no longer saved when auto save happens to run.
+- A page that is being replaced by the next one can't be typed in any more; that text was lost.
+- "Deleted" and "Sale removed" are only shown when it worked.
+- Clearing the date of an old sale no longer moves it to today.
+- "This month" on the dashboard leaves out sales with a date in a later month.
+- CSV import: "1.234" in a price or quantity is refused (it was read as 1.23). Files with old Mac line ends work. A damaged file gives a message instead of an error 500. Row numbers in the report match the spreadsheet, also after empty lines. A row that is left out adds no dropdown choices, and a row never comes in halfway.
+- A number spec can't be "nan" or "infinity" any more; that broke the inventory list.
+- Restore: when it fails while putting the photos in place, your photos and data stay as they were.
+### Added
+- CSV export: "Shipping paid by buyer", so the amounts in a row add up. CSV import: "Units already sold" is taken off the quantity, so sold pieces don't come back.
+- `upgrade.sh` first saves a copy of the database in `data/upgrade-backups/` (the last 5 are kept) and only says "Done" when the new version is running.
+
 ## 2.4.1
 ### Fixed
 - Sales: filling in "Your shipping cost (label)" replaced a fee you typed yourself by the calculated one, so the profit was wrong. The fee now stays. It is still calculated again when you change the price, the shipping paid by the buyer, the fee % or the platform.

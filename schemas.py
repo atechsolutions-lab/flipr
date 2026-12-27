@@ -21,7 +21,7 @@ LongText = Annotated[Optional[Annotated[str, Field(max_length=5000)]], BeforeVal
 
 
 class Base(BaseModel):
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True, allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------- items
@@ -58,7 +58,7 @@ class ItemUpdate(Base):
     location: ShortText = None
     notes: LongText = None
     date_acquired: OptDate = None
-    specs: Optional[dict[str, Any]] = None
+    specs: Optional[dict[str, Any]] = None  # only the ones to change; null clears one
 
 
 class ItemBulk(Base):

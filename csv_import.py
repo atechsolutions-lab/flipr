@@ -18,6 +18,7 @@ SYNONYMS = {
     "status": ["status", "state"],
     "condition": ["condition", "grade"],
     "quantity": ["quantity", "qty", "units", "count"],
+    "units_sold": ["unitssold", "qtysold", "quantitysold"],
     "cost": ["cost", "costeach", "paid", "purchaseprice", "buyprice", "boughtfor", "unitcost"],
     "other_cost": ["othercost", "othercosts", "othercostseach", "partscost", "repaircost", "repairs"],
     "asking_price": ["askingprice", "asking", "askingeach", "price", "listprice", "listingprice", "sellprice", "askprice"],
@@ -48,21 +49,24 @@ def decode(data):
 
 
 def read_csv(data):
-    """Bytes -> (headers, rows). Detects , ; or tab as the separator. Blank lines are dropped."""
+    """Bytes -> (headers, rows, row numbers in the spreadsheet). Detects , ; or tab as the separator. Blank lines are dropped but counted."""
     text = decode(data)
     if not text.strip():
         raise CsvError("The file is empty.")
-    first_line = text.lstrip().split("\n", 1)[0]
+    first_line = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0]
     delimiter = max(",;\t", key=lambda d: first_line.count(d))       # the separator used most in the header line wins (comma on a tie)
-    all_rows = [r for r in csv.reader(io.StringIO(text), delimiter=delimiter) if any(c.strip() for c in r)]
-    if len(all_rows) < 2:
+    try:                                                              # newline="": also reads the line ends of old Mac files
+        numbered = [(n, r) for n, r in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter), start=1) if any(c.strip() for c in r)]
+    except csv.Error as e:                                            # e.g. a cell of more than 131,072 characters (often a missing closing quote)
+        raise CsvError(f"The file could not be read as CSV ({e}). Check it for a missing closing quote.")
+    if len(numbered) < 2:
         raise CsvError("The file needs a header row and at least one data row.")
-    headers = [h.strip() for h in all_rows[0]]
-    rows = all_rows[1:]
+    headers = [h.strip() for h in numbered[0][1]]
+    rows = [r for _, r in numbered[1:]]
     if len(rows) > MAX_ROWS:
         raise CsvError(f"The file has {len(rows)} rows; the limit is {MAX_ROWS} per import. Split it into smaller files.")
     width = len(headers)
-    return headers, [(r + [""] * width)[:width] for r in rows]       # ragged rows are padded / trimmed to the header width
+    return headers, [(r + [""] * width)[:width] for r in rows], [n for n, _ in numbered[1:]]       # ragged rows are padded / trimmed to the header width
 
 
 def suggest_mapping(headers, field_labels):
@@ -93,9 +97,10 @@ def clean_cell(value):
     return value
 
 
-def parse_number(text, what):
+def parse_number(text, what, measure=False):
     """'$1,234.50' -> '1234.50' and '1 234,50 $' -> '1234.50'. Returns '' for a blank cell.
     A comma is a thousands separator when three digits follow it, and a decimal comma when one or two do.
+    1.234 can mean 1234 or 1.234, so it is refused, except for a measure (measure=True: a weight, a screen size), where it is 1.234.
     Raises CsvError for anything else: refusing a price is better than importing it 100 times too high."""
     text = clean_cell(text)
     if text == "":
@@ -107,6 +112,8 @@ def parse_number(text, what):
         stripped = stripped.replace(",", "")
     elif re.fullmatch(r"(\d+|\d{1,3}(\.\d{3})+),\d{1,2}", stripped):       # 12,50 or 1.234,50
         stripped = stripped.replace(".", "").replace(",", ".")
+    elif not measure and re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", stripped):
+        raise CsvError(f"{what} '{text}' is unclear. Write it without thousands separators, for example {stripped.replace('.', '')}.00")
     if not re.fullmatch(r"\d+(\.\d+)?", stripped):
         raise CsvError(f"{what} '{text}' is not a number")
     return stripped

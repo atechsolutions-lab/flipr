@@ -242,10 +242,14 @@ def connect():
 
 
 @contextmanager
-def session():
-    """One connection per request: commit on success, roll back on error."""
+def session(write=False):
+    """One connection per request: commit on success, roll back on error.
+    write=True takes the write lock first. Every request that changes something needs it: what it reads (how many are left, the next asset tag)
+    then still holds when it writes. Without it, two sales at the same moment could both take the last piece."""
     conn = connect()
     try:
+        if write:
+            conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:

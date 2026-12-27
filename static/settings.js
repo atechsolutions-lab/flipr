@@ -303,8 +303,10 @@ function platformsTab(body) {
 
   active.forEach((p) => {
     const flag = h('span', { class: 'saved-flag', 'aria-live': 'polite' });           // "Saved" shows next to the row you just edited
-    const save = async (patch) => {
-      const r = await guard(() => api('PATCH', `/api/platforms/${p.id}`, patch));
+    const save = async (patch, input) => {
+      const wrong = input && !input.validity.valid;
+      if (wrong) toast(input.validationMessage, true);                                 // "3-" reads as empty and would be saved as 0
+      const r = !wrong && await guard(() => api('PATCH', `/api/platforms/${p.id}`, patch));
       if (!r) return;
       await loadMeta();
       flag.textContent = 'Saved';
@@ -320,8 +322,8 @@ function platformsTab(body) {
     };
     card.append(h('div', { class: 'grid end' },
       h('label', { class: 'f' }, 'Name', h('input', { type: 'text', value: p.name, onchange: (e) => save({ name: e.target.value }) })),
-      h('label', { class: 'f' }, 'Fee %', h('input', { type: 'number', step: 'any', value: p.fee_pct, onchange: (e) => save({ fee_pct: e.target.value }) })),
-      h('label', { class: 'f' }, 'Fixed fee', h('input', { type: 'number', step: 'any', value: p.fee_fixed, onchange: (e) => save({ fee_fixed: e.target.value }) })),
+      h('label', { class: 'f' }, 'Fee %', h('input', { type: 'number', step: 'any', value: p.fee_pct, onchange: (e) => save({ fee_pct: e.target.value }, e.target) })),
+      h('label', { class: 'f' }, 'Fixed fee', h('input', { type: 'number', step: 'any', value: p.fee_fixed, onchange: (e) => save({ fee_fixed: e.target.value }, e.target) })),
       h('div', { class: 'row-actions' },
         h('button', { onclick: archive }, icon('archive'), 'Archive'),
         p.uses ? null : h('button', { class: 'danger', onclick: remove }, icon('trash'), 'Delete'))),
@@ -331,9 +333,10 @@ function platformsTab(body) {
   const name = h('input', { type: 'text' });
   const pct = h('input', { type: 'number', step: 'any' });
   const fixed = h('input', { type: 'number', step: 'any' });
-  card.append(h('h2', { class: 'mt-lg' }, 'Add platform'),
-    h('div', { class: 'grid end' }, field('Name', name), field('Fee %', pct), field('Fixed fee', fixed),
-      h('button', { class: 'primary', onclick: () => guard(async () => { await api('POST', '/api/platforms', { name: name.value, fee_pct: pct.value, fee_fixed: fixed.value }); route(); }) }, icon('plus'), 'Add platform')));
+  const added = h('div', { class: 'grid end' });
+  added.append(field('Name', name), field('Fee %', pct), field('Fixed fee', fixed),
+      h('button', { class: 'primary', onclick: () => { if (!stopInvalid(added)) guard(async () => { await api('POST', '/api/platforms', { name: name.value, fee_pct: pct.value, fee_fixed: fixed.value }); route(); }); } }, icon('plus'), 'Add platform'));
+  card.append(h('h2', { class: 'mt-lg' }, 'Add platform'), added);
   body.append(card);
 
   if (archived.length) {

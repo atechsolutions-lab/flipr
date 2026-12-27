@@ -140,6 +140,21 @@ function toast(msg, isErr) {
 /* Run an async action and show any error as a toast. Returns undefined on error. */
 async function guard(fn) { try { return await fn(); } catch (e) { toast(e.message, true); } }
 
+/* Text the browser can't use ("12-" in a price) reads as an empty field, so saving would silently lose it. This returns the first such field in
+   `root` with the reason, as "Cost paid: Please enter a number", or null. */
+function invalidIn(root, skip) {
+  const el = [...root.querySelectorAll('input:invalid, textarea:invalid')].find((x) => x !== skip);
+  if (!el) return null;
+  const label = el.closest('label');
+  return { el, text: `${label ? label.firstChild.textContent.replace(' (each)', '') : el.getAttribute('aria-label') || 'A field'}: ${el.validationMessage}` };
+}
+/* The same, for a button: shows the reason and goes to the field. True = stop. */
+function stopInvalid(root) {
+  const wrong = invalidIn(root);
+  if (wrong) { toast(wrong.text, true); wrong.el.focus(); }
+  return !!wrong;
+}
+
 /* Dialog. actions = [{ label, primary, danger, run }]; run() returning false keeps it open.
    opts: { closeLabel, onClose }. Focus moves in on open, Tab stays inside, and focus returns to the opener on close. */
 function modal(title, content, actions, opts) {
@@ -157,6 +172,7 @@ function modal(title, content, actions, opts) {
       h('button', { onclick: close }, opts.closeLabel || 'Close'),
       (actions || []).map((a) => {
         const b = h('button', { class: [a.primary && 'primary', a.danger && 'danger'].filter(Boolean).join(' '), onclick: async () => {
+          if (stopInvalid(dialog)) return;
           b.disabled = true;                                         // stops a double click running the action twice
           try { if (await a.run() !== false) close(); } finally { b.disabled = false; }
         } }, a.label);
@@ -305,6 +321,7 @@ async function route() {
     return;
   }
   $main().classList.add('busy');                   // dims the old page only if the new one is slow
+  $main().inert = true;                            // and what you would still type there would be lost
   document.querySelectorAll('#nav a').forEach((a) => {
     const on = a.dataset.route === (page === 'item' && arg === 'new' ? 'new' : ['item', 'labels'].includes(page) ? 'inventory' : page);
     a.classList.toggle('active', on);
@@ -322,7 +339,7 @@ async function route() {
   if (seq !== routeSeq) return;
   const title = view.querySelector('h1');
   document.title = title ? title.textContent + ' · Flipr' : 'Flipr';
-  $main().classList.remove('busy');
+  $main().classList.remove('busy'); $main().inert = false;
   $main().replaceChildren(...view.childNodes);
   window.scrollTo(0, 0);
   S.hash = hash; S.dirty = false; S.flush = view.flush || null;
@@ -333,14 +350,14 @@ function reload() { route(); }
 
 /* Sales and listings refresh the whole page, which would throw away unsaved edits - so save those first. False = that did not work. */
 async function needSaved() {
-  if (!S.dirty || (S.flush && await S.flush())) return true;
+  if (!S.dirty || (S.flush && await S.flush(true))) return true;
   toast('Your changes to the details could not be saved yet. The reason is at the bottom of the page.', true);
   return false;
 }
 
 window.addEventListener('hashchange', async () => {
   if (S.restoring) { S.restoring = false; return; }          // we just put the old hash back after a cancel
-  if (S.dirty && S.flush) await S.flush();                   // save the last edits; what can't be saved is asked about below
+  if (S.dirty && S.flush) await S.flush(true);               // save the last edits; what can't be saved is asked about below
   if (S.dirty) {
     if (location.hash === S.hash) return;                    // already back on the page while the save was being tried
     // put the old page back right away, then only go on if the user confirms
@@ -613,10 +630,11 @@ async function viewItem(main, id) {
 
   /* --- laptops/computers (category "one entry per piece"): no quantity. When adding, several serials make several entries. --- */
   const isTracked = () => !!(cat() && cat().track_units);
-  const serialIn = item ? bind('serial', 'text', { maxlength: '300' })
+  const serialIn = item && isTracked() ? bind('serial', 'text', { maxlength: '300' })
+    : item ? h('textarea', { class: 'short', maxlength: '300', oninput: (e) => { form.serial = e.target.value; } }, form.serial)      // several pieces: one serial number per line
     : h('textarea', { class: 'short', placeholder: 'Type or scan. Several of the same? One serial number per line.', oninput: (e) => { form.serial = e.target.value; countSerials(); } }, form.serial);
   const serialHint = h('span', { class: 'sub', 'aria-live': 'polite' });
-  const serialField = field('Serial number', h('div', {}, serialIn, serialHint), item ? '' : 'wide');
+  const serialField = field('Serial number', h('div', {}, serialIn, serialHint), item && isTracked() ? '' : 'wide');
   function countSerials() {                                            // new laptops: one entry per line
     const n = serialLines(form.serial).length;
     serialHint.textContent = !item && isTracked() && n > 1 ? `${n} entries will be added, each with its own asset tag.` : '';
@@ -697,7 +715,7 @@ async function viewItem(main, id) {
           await guard(() => api('POST', `/api/items/${item.id}/photos/reorder`, { ids: item.photos.map((x) => x.id) })); renderPhotos(); } },
         h('img', { src: '/photos/' + p.thumb, alt: 'Item photo ' + (n + 1), onclick: () => lightbox('/photos/' + p.filename) }),
         h('div', { class: 'tools' },
-          h('button', { type: 'button', title: 'Make cover photo', 'aria-label': 'Make cover photo', onclick: async () => { await guard(() => api('POST', `/api/photos/${p.id}/cover`)); item.photos.forEach((x) => { x.is_cover = x.id === p.id ? 1 : 0; }); renderPhotos(); } }, icon('star', p.is_cover ? 'filled' : '')),
+          h('button', { type: 'button', title: 'Make cover photo', 'aria-label': 'Make cover photo', onclick: async () => { if (!(await guard(() => api('POST', `/api/photos/${p.id}/cover`)))) return; item.photos.forEach((x) => { x.is_cover = x.id === p.id ? 1 : 0; }); renderPhotos(); } }, icon('star', p.is_cover ? 'filled' : '')),
           h('button', { type: 'button', title: 'Delete photo', 'aria-label': 'Delete photo', onclick: async () => { if (!(await confirmDelete('Delete this photo?', 'Delete photo?'))) return;
             await guard(() => api('DELETE', `/api/photos/${p.id}`)); const fresh = await api('GET', `/api/items/${item.id}`); item.photos = fresh.photos; renderPhotos(); } }, icon('trash'))))));
     } else {
@@ -718,6 +736,7 @@ async function viewItem(main, id) {
   async function saveNew(another) {
     if (saving) return;
     if (!form.title.trim()) { toast('Give the item a title first', true); titleInput.focus(); return; }
+    if (stopInvalid(left)) return;
     const several = isTracked() ? serialLines(form.serial) : [];      // the first one is this item, the others are copied from it
     const twice = several.find((x, n) => several.findIndex((y) => y.toLowerCase() === x.toLowerCase()) !== n);
     if (twice) { toast(`Serial number ${twice} is in the list twice`, true); return; }
@@ -770,8 +789,10 @@ async function viewItem(main, id) {
 
   /* --- auto save: a moment after you stop typing, and right away when you leave a field, the page or the app --- */
   const copyOf = (x) => JSON.parse(JSON.stringify(x));
-  const asText = (v) => (v && typeof v === 'object' ? JSON.stringify(Object.entries(v).sort()) : String(v ?? ''));        // 12 and "12" are the same value
-  const differing = (from, to) => Object.fromEntries(Object.entries(from).filter(([k, v]) => asText(v) !== asText(to[k])));
+  const asText = (v) => String(v ?? '');                    // 12 and "12" are the same value
+  const differing = (from, to) => Object.fromEntries(Object.entries(from).map(([k, v]) => [k, k === 'specs' ? specChanges(v, to[k]) : v])
+    .filter(([k, v]) => (k === 'specs' ? Object.keys(v).length : asText(v) !== asText(to[k]))));
+  const specChanges = (from, to) => Object.fromEntries(Object.keys({ ...to, ...from }).filter((k) => asText(from[k]) !== asText(to[k])).map((k) => [k, from[k] ?? null]));   // null = cleared
   const opened = copyOf(form);                              // for "Undo changes"
   let saved = copyOf(form);                                 // what the server has. Only what differs is sent, so an old tab can't put back other fields
   let timer, queue = Promise.resolve(true);
@@ -782,21 +803,34 @@ async function viewItem(main, id) {
   say('Changes save by themselves');
 
   const later = (ms) => { clearTimeout(timer); timer = setTimeout(() => { if (left.isConnected) flush(); }, ms); };
-  const flush = () => { clearTimeout(timer); queue = queue.then(saveChanges); return queue; };    // one save at a time, in order; true = everything is saved
+  let typingQty = false;                                    // half of a number can mean "sold out", so it waits until you leave the field
+  /* One save at a time, in order; true = everything is saved. all = also a quantity you are still typing (you are leaving the page). */
+  const flush = (all) => { clearTimeout(timer); queue = queue.then(() => { if (all) typingQty = false; return saveChanges(); }); return queue; };
+  function unsaved() {
+    const body = differing(form, saved);
+    if (soldOut || fullySold(item)) delete body.status;     // sold/shipped follow the sales
+    return body;
+  }
   main.flush = flush;                                       // the router calls this before it leaves the page
 
   async function saveChanges() {
-    const body = differing(form, saved);
-    if (soldOut) delete body.status;                        // sold/shipped follow the sales
-    if (!Object.keys(body).length) { S.dirty = false; if (problem) say('Saved'); return true; }
-    const wrong = left.querySelector('input:invalid');      // "12-" in a price, a quantity below what is sold...
+    const body = unsaved(), waiting = typingQty && 'quantity' in body;
+    if (waiting) delete body.quantity;
+    const wrong = invalidIn(left, typingQty ? qtyInput : null);      // "12-" in a price, a quantity below what is sold...
+    if (wrong) { say('Not saved. ' + wrong.text, true); return false; }
+    if (!Object.keys(body).length) {
+      if (waiting) return false;
+      S.dirty = false; if (problem) say('Saved');
+      if (fullySold(item) !== soldOut && left.isConnected) route();             // the quantity was changed to exactly what is sold (or no longer is): another page
+      return true;
+    }
     if (!form.title.trim()) { say('Not saved: the item needs a title', true); return false; }
-    if (wrong) { say(`Not saved. ${wrong.closest('label').firstChild.textContent.replace(' (each)', '')}: ${wrong.validationMessage}`, true); return false; }
     const sent = copyOf(body);
     say('Saving…');
     try {
       const fresh = await api('PATCH', `/api/items/${item.id}`, body, { keepalive: true });   // keepalive: also arrives when the page is being closed
-      Object.assign(saved, sent);
+      const specs = { ...saved.specs, ...sent.specs };
+      Object.assign(saved, sent, { specs: Object.fromEntries(Object.entries(specs).filter(([, v]) => v !== null)) });
       await showSaved(fresh, sent);
     } catch (e) {
       const offline = e instanceof TypeError;               // fetch: no answer at all
@@ -804,9 +838,8 @@ async function viewItem(main, id) {
       if (offline) later(5000);
       return false;
     }
-    if (Object.keys(differing(form, saved)).length) return saveChanges();         // you typed on in the meantime
-    S.dirty = false; undo.hidden = !Object.keys(differing(saved, opened)).length; say('Saved');
-    return true;
+    undo.hidden = !Object.keys(differing(saved, opened)).length; say('Saved');
+    return saveChanges();                                   // you may have typed on in the meantime
   }
 
   /* The page stays as it is (you may be typing); only what depends on the saved values is updated. */
@@ -818,7 +851,7 @@ async function viewItem(main, id) {
     header.querySelector('h1').textContent = item.title;
     if (left.isConnected) document.title = item.title + ' · Flipr';
     badge.className = 'badge st-' + item.status; badge.textContent = item.status;
-    if (fullySold(item) !== soldOut) { saved = copyOf(form); S.dirty = false; route(); return; }     // the quantity was changed to exactly what is sold (or no longer is)
+    if (fullySold(item) !== soldOut) return;                // the page is loaded again as soon as everything is saved
     if (!soldOut && form.status === saved.status) { form.status = saved.status = item.status; statusSelect.value = item.status; }
     listings.update(); sales.update(); same.update();
   }
@@ -832,8 +865,8 @@ async function viewItem(main, id) {
   }
 
   // the quantity waits until you leave the field: half of a number can mean "sold out"
-  left.addEventListener('input', (e) => { if (e.target !== qtyInput) later(800); });
-  left.addEventListener('change', () => flush());
+  left.addEventListener('input', (e) => { if (e.target === qtyInput) typingQty = true; else later(800); });
+  left.addEventListener('change', (e) => { if (e.target === qtyInput) typingQty = false; flush(); });
 
   main.append(header, h('div', { class: 'cols' }, left, right), h('div', { class: 'sticky' },
     h('button', { onclick: () => guard(async () => {
@@ -846,7 +879,8 @@ async function viewItem(main, id) {
     h('div', { class: 'save-state' }, saveText, retry, undo),
     h('button', { class: 'danger', onclick: async () => { if (!(await confirmDelete(`Delete "${item.title}", its photos and its sales?`, 'Delete item?'))) return;
       clearTimeout(timer); await queue;
-      await guard(() => api('DELETE', `/api/items/${item.id}`)); S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete')));
+      if (!(await guard(() => api('DELETE', `/api/items/${item.id}`)))) return;
+      S.dirty = false; toast('Deleted'); location.hash = '#/inventory'; } }, icon('trash'), 'Delete')));
 }
 
 /* ---------- laptops of the same model: the others in stock or sold, and a quick way to add more ---------- */
@@ -914,7 +948,7 @@ function listingsCard(item) {
     const url = h('input', { type: 'url', placeholder: 'Listing link (optional)', 'aria-label': 'Listing link' });
     box.append(h('div', { class: 'grid mt' }, plat, price, h('div', { class: 'wide' }, url),
       h('button', { class: 'wide', onclick: async () => {
-        if (!(await needSaved())) return;
+        if (stopInvalid(box) || !(await needSaved())) return;
         const ok = await guard(() => api('POST', `/api/items/${item.id}/listings`, { platform_id: Number(plat.value), price: price.value, url: url.value }));
         if (ok) { toast('Listing added'); reload(); }
       } }, icon('plus'), 'Add listing')));
@@ -952,7 +986,7 @@ function salesCard(item) {
     h('button', { class: 'small', onclick: () => openSaleModal(item, s) }, 'Edit'),
     h('button', { class: 'small danger icon', title: 'Delete sale', 'aria-label': 'Delete sale', onclick: async () => {
       if (!(await needSaved()) || !(await confirmDelete(item.quantity === 1 ? 'Delete this sale? It goes back into stock.' : 'Delete this sale? The pieces go back into stock.', 'Delete sale?'))) return;
-      await guard(() => api('DELETE', `/api/sales/${s.id}`)); toast('Sale removed'); reload(); } }, icon('trash')))));
+      if (await guard(() => api('DELETE', `/api/sales/${s.id}`))) { toast('Sale removed'); reload(); } } }, icon('trash')))));
   box.append(h('button', { class: 'primary mt', disabled: item.remaining <= 0, onclick: () => openSaleModal(item, null) }, icon('plus'), 'Record a sale'));
   return box;
 }
@@ -1014,7 +1048,7 @@ async function openSaleModal(item, sale) {
       numIn('shipping_cost', 'Your shipping cost (label)', (e) => { v.shipping_cost = e.target.value; recalc(); }),   // no part of the fee: a typed fee stays
       h('label', { class: 'f' }, 'Fee %', pctIn), h('label', { class: 'f' }, 'Fixed fee', fixIn),
       h('label', { class: 'f' }, 'Fee total (auto, editable)', feeIn),
-      h('label', { class: 'f' }, 'Date sold', h('input', { type: 'date', value: v.sold_at, oninput: (e) => { v.sold_at = e.target.value; } })),
+      h('label', { class: 'f' }, 'Date sold', h('input', { type: 'date', required: true, value: v.sold_at, oninput: (e) => { v.sold_at = e.target.value; } })),
       h('label', { class: 'f check wide' }, h('input', { type: 'checkbox', checked: v.shipped, onchange: (e) => { v.shipped = e.target.checked; } }), 'Already shipped')),
     h('div', { class: 'net' }, 'Fees', out.fee, 'You receive (after fees & shipping)', out.net,
       out.profitLabel, out.profit),

@@ -9,6 +9,7 @@ Stock: laptops are one item each (category track_units = 1). Other items have a 
 import csv
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -208,7 +209,7 @@ def is_condition_list(name):
 
 @app.post("/api/lists")
 def create_list(body: sc.ListCreate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         if one(conn, "SELECT id FROM lists WHERE name=?", (body.name,)):
             raise HTTPException(409, "A list with that name already exists")
         cur = conn.execute("INSERT INTO lists (name, manual) VALUES (?,?)", (body.name, 1 if body.manual else 0))
@@ -217,7 +218,7 @@ def create_list(body: sc.ListCreate):
 
 @app.patch("/api/lists/{list_id}")
 def update_list(list_id: int, body: sc.ListUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         row = need(conn, "SELECT name FROM lists WHERE id=?", (list_id,), "List")
         if body.name is not None:
             if is_condition_list(row["name"]) and not is_condition_list(body.name):
@@ -232,7 +233,7 @@ def update_list(list_id: int, body: sc.ListUpdate):
 
 @app.delete("/api/lists/{list_id}")
 def delete_list(list_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         row = one(conn, "SELECT name FROM lists WHERE id=?", (list_id,))
         if row and is_condition_list(row["name"]):
             raise HTTPException(409, "Every item uses this list for its condition, so it can't be deleted.")
@@ -245,7 +246,7 @@ def delete_list(list_id: int):
 @app.post("/api/lists/{list_id}/options")
 def add_option(list_id: int, body: sc.OptionIn):
     """Add an option on the fly. If it already exists (any case) return the existing one."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         need(conn, "SELECT id FROM lists WHERE id=?", (list_id,), "List")
         existing = one(conn, "SELECT * FROM list_options WHERE list_id=? AND value=?", (list_id, body.value))
         if existing:
@@ -281,7 +282,7 @@ def options_usage():
 
 @app.patch("/api/options/{option_id}")
 def update_option(option_id: int, body: sc.OptionUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         opt = need(conn, "SELECT * FROM list_options WHERE id=?", (option_id,), "Option")
         if body.value is not None:
             if one(conn, "SELECT id FROM list_options WHERE list_id=? AND value=? AND id<>?", (opt["list_id"], body.value, option_id)):
@@ -294,7 +295,7 @@ def update_option(option_id: int, body: sc.OptionUpdate):
 
 @app.delete("/api/options/{option_id}")
 def delete_option(option_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         need(conn, "SELECT id FROM list_options WHERE id=?", (option_id,), "Option")
         if option_refs(conn).get(option_id):
             raise HTTPException(409, "This option is used by items. Archive it or merge it into another option.")
@@ -305,7 +306,7 @@ def delete_option(option_id: int):
 @app.post("/api/options/{option_id}/merge")
 def merge_option(option_id: int, body: sc.MergeIn):
     """Re-point every item from this option to another option in the same list, then delete it."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         src = need(conn, "SELECT * FROM list_options WHERE id=?", (option_id,), "Option")
         dst = need(conn, "SELECT * FROM list_options WHERE id=?", (body.into_id,), "Target option")
         if src["list_id"] != dst["list_id"] or src["id"] == dst["id"]:
@@ -325,7 +326,7 @@ def merge_option(option_id: int, body: sc.MergeIn):
 
 @app.post("/api/lists/{list_id}/options/reorder")
 def reorder_options(list_id: int, body: sc.ReorderIn):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         for n, oid in enumerate(body.ids):
             conn.execute("UPDATE list_options SET sort=? WHERE id=? AND list_id=?", (n, oid, list_id))
         return {"ok": True}
@@ -334,7 +335,7 @@ def reorder_options(list_id: int, body: sc.ReorderIn):
 # ------------------------------------------------------------------ categories + their fields
 @app.post("/api/categories")
 def create_category(body: sc.CategoryCreate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         if one(conn, "SELECT id FROM categories WHERE name=?", (body.name,)):
             raise HTTPException(409, "Category already exists")
         last = conn.execute("SELECT COALESCE(MAX(sort), -1) FROM categories").fetchone()[0]
@@ -349,7 +350,7 @@ def create_category(body: sc.CategoryCreate):
 
 @app.patch("/api/categories/{cat_id}")
 def update_category(cat_id: int, body: sc.CategoryUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         need(conn, "SELECT id FROM categories WHERE id=?", (cat_id,), "Category")
         if body.name is not None:
             if one(conn, "SELECT id FROM categories WHERE name=? AND id<>?", (body.name, cat_id)):
@@ -366,7 +367,7 @@ def update_category(cat_id: int, body: sc.CategoryUpdate):
 
 @app.delete("/api/categories/{cat_id}")
 def delete_category(cat_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         if one(conn, "SELECT id FROM items WHERE category_id=?", (cat_id,)):
             raise HTTPException(409, "Items still use this category.")
         conn.execute("DELETE FROM categories WHERE id=?", (cat_id,))      # its field links go too; the fields stay in the library
@@ -403,7 +404,7 @@ def field_categories(conn, field_id):
 @app.post("/api/fields")
 def create_field(body: sc.FieldCreate):
     """Adds a field to the library and shows it in the chosen categories (or all of them)."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         if one(conn, "SELECT id FROM fields WHERE label=? COLLATE NOCASE", (body.label,)):
             raise HTTPException(409, "A field with that name already exists. Reuse it instead of creating it again.")
         list_id = body.list_id if body.type == "dropdown" else None
@@ -427,7 +428,7 @@ def create_field(body: sc.FieldCreate):
 
 @app.patch("/api/fields/{field_id}")
 def update_field(field_id: int, body: sc.FieldUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         f = need(conn, "SELECT * FROM fields WHERE id=?", (field_id,), "Field")
         label, list_id = f["label"], f["list_id"]
         if body.label is not None and body.label != label:
@@ -455,7 +456,7 @@ def field_usage(field_id: int):
 @app.delete("/api/fields/{field_id}")
 def delete_field(field_id: int):
     """Removes the field from the library, from every category, and the values saved for it on items."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         f = need(conn, "SELECT * FROM fields WHERE id=?", (field_id,), "Field")
         clear_values(conn, field_categories(conn, field_id), f["key"])
         conn.execute("DELETE FROM fields WHERE id=?", (field_id,))
@@ -464,7 +465,7 @@ def delete_field(field_id: int):
 
 @app.post("/api/fields/{field_id}/apply-all")
 def apply_field_to_all(field_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         need(conn, "SELECT id FROM fields WHERE id=?", (field_id,), "Field")
         for c in rows(conn, "SELECT id FROM categories"):
             link_field(conn, c["id"], field_id)
@@ -473,7 +474,7 @@ def apply_field_to_all(field_id: int):
 
 @app.post("/api/categories/{cat_id}/fields/reorder")
 def reorder_fields(cat_id: int, body: sc.ReorderIn):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         for n, fid in enumerate(body.ids):
             conn.execute("UPDATE category_fields SET sort=? WHERE field_id=? AND category_id=?", (n, fid, cat_id))
         return {"ok": True}
@@ -482,7 +483,7 @@ def reorder_fields(cat_id: int, body: sc.ReorderIn):
 @app.put("/api/categories/{cat_id}/fields/{field_id}")
 def use_field(cat_id: int, field_id: int, body: sc.FieldLink):
     """Show a library field in this category, or change whether it feeds the auto title."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         need(conn, "SELECT id FROM categories WHERE id=?", (cat_id,), "Category")
         need(conn, "SELECT id FROM fields WHERE id=?", (field_id,), "Field")
         link_field(conn, cat_id, field_id, body.in_title)
@@ -495,7 +496,7 @@ def use_field(cat_id: int, field_id: int, body: sc.FieldLink):
 @app.delete("/api/categories/{cat_id}/fields/{field_id}")
 def stop_using_field(cat_id: int, field_id: int):
     """Hide a field in this category (it stays in the library). Values items of this category saved for it are cleared."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         f = need(conn, "SELECT * FROM fields WHERE id=?", (field_id,), "Field")
         need(conn, "SELECT 1 FROM category_fields WHERE category_id=? AND field_id=?", (cat_id, field_id), "Field in category")
         clear_values(conn, [cat_id], f["key"])
@@ -505,7 +506,7 @@ def stop_using_field(cat_id: int, field_id: int):
 
 @app.patch("/api/settings")
 def update_settings(body: sc.SettingsUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         for key in body.model_fields_set:
             value = getattr(body, key)
             if value is None and key != "default_platform_id":
@@ -519,7 +520,7 @@ def update_settings(body: sc.SettingsUpdate):
 
 @app.post("/api/platforms")
 def create_platform(body: sc.PlatformCreate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         if one(conn, "SELECT id FROM platforms WHERE name=?", (body.name,)):
             raise HTTPException(409, "Platform already exists")
         cur = conn.execute("INSERT INTO platforms (name, fee_pct, fee_fixed_cents) VALUES (?,?,?)",
@@ -529,7 +530,7 @@ def create_platform(body: sc.PlatformCreate):
 
 @app.patch("/api/platforms/{pid}")
 def update_platform(pid: int, body: sc.PlatformUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         p = need(conn, "SELECT * FROM platforms WHERE id=?", (pid,), "Platform")
         name = body.name if body.name is not None else p["name"]
         if one(conn, "SELECT id FROM platforms WHERE name=? AND id<>?", (name, pid)):
@@ -543,7 +544,7 @@ def update_platform(pid: int, body: sc.PlatformUpdate):
 
 @app.delete("/api/platforms/{pid}")
 def delete_platform(pid: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         used = one(conn, "SELECT id FROM listings WHERE platform_id=? UNION SELECT id FROM sales WHERE platform_id=?", (pid, pid))
         if used:
             raise HTTPException(409, "Listings or sales use this platform.")
@@ -555,22 +556,28 @@ def delete_platform(pid: int):
 MONEY_COLS = (("cost", "cost_cents"), ("other_cost", "other_cost_cents"), ("asking_price", "asking_cents"), ("min_offer", "min_offer_cents"))
 
 
-def sanitize_specs(conn, category_id, specs):
-    """Keep only fields the category defines, coerced to the right type."""
+def sanitize_specs(conn, category_id, specs, sent=()):
+    """Keep only fields the category defines, coerced to the right type. A dropdown choice that no longer exists is refused when it is one
+    of the `sent` keys (an old page still offers it); in what was stored before it is dropped."""
     out = {}
     for f in rows(conn, CAT_FIELDS_SQL + " WHERE cf.category_id=?", (category_id,)):
         value = (specs or {}).get(f["key"])
         if value is None or value == "":
             continue
         if f["type"] == "dropdown":
-            opt = one(conn, "SELECT id FROM list_options WHERE id=? AND list_id=?", (value, f["list_id"]))
+            opt = one(conn, "SELECT id FROM list_options WHERE id=? AND list_id=?", (value, f["list_id"])) if isinstance(value, (int, str)) else None
             if opt:
                 out[f["key"]] = opt["id"]
+            elif f["key"] in sent:
+                raise HTTPException(400, f"{f['label']}: this choice no longer exists. Load the page again and choose another one.")
         elif f["type"] == "number":
             try:
-                out[f["key"]] = float(value)
-            except (TypeError, ValueError):
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                number = math.nan
+            if not math.isfinite(number):                      # "nan" and "inf" can't be sent back as JSON: the inventory would not load
                 raise HTTPException(400, f"{f['label']} must be a number")
+            out[f["key"]] = number
         elif f["type"] == "yesno":
             out[f["key"]] = bool(value)
         else:
@@ -606,13 +613,14 @@ def build_item(conn, data, existing=None):
         row = one(conn, "SELECT l.name FROM list_options o JOIN lists l ON l.id=o.list_id WHERE o.id=?", (condition_id,))
         if not row or not is_condition_list(row["name"]):
             raise HTTPException(400, "Condition must be chosen from the Condition list")
-    specs_in = data["specs"] if data.get("specs") is not None else json.loads(ex.get("specs") or "{}")
+    sent = data.get("specs") or {}                             # only the specs that changed (null = clear); the others stay
+    specs_in = {**json.loads(ex.get("specs") or "{}"), **sent}
     when = data.get("date_acquired") or ex.get("date_acquired") or date.today()
     out = {
         "title": get("title"), "category_id": category_id, "condition_id": condition_id,
         "quantity": quantity, "serial": get("serial"), "location": get("location"), "notes": get("notes"),
         "date_acquired": when.isoformat() if hasattr(when, "isoformat") else when,
-        "specs": sanitize_specs(conn, category_id, specs_in),
+        "specs": sanitize_specs(conn, category_id, specs_in, sent),
     }
     for api_name, col in MONEY_COLS:
         out[col] = to_cents(data[api_name]) if api_name in data else ex.get(col)
@@ -673,7 +681,7 @@ def insert_item(conn, body: sc.ItemCreate):
 
 @app.post("/api/items")
 def create_item(body: sc.ItemCreate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         return load_items(conn, insert_item(conn, body))[0]
 
 
@@ -704,7 +712,7 @@ def change_item(conn, item_id, data):
 
 @app.patch("/api/items/{item_id}")
 def update_item(item_id: int, body: sc.ItemUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         change_item(conn, item_id, body.model_dump(exclude_unset=True))
         return load_items(conn, item_id)[0]
 
@@ -716,7 +724,7 @@ def change_many(body: sc.ItemBulk):
     if not changes:
         raise HTTPException(400, "Nothing to change was filled in.")
     kept_status = 0
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         for item_id in dict.fromkeys(body.ids):
             item = need(conn, "SELECT status FROM items WHERE id=?", (item_id,), "Item")
             data = dict(changes)
@@ -730,7 +738,7 @@ def change_many(body: sc.ItemBulk):
 @app.post("/api/items/{item_id}/copies")
 def add_copies(item_id: int, body: sc.CopiesIn):
     """More laptops of the same kind: one new item per serial number, with everything else copied from this one."""
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         src = need(conn, "SELECT i.*, c.track_units FROM items i JOIN categories c ON c.id=i.category_id WHERE i.id=?", (item_id,), "Item")
         if not src["track_units"]:
             raise HTTPException(400, "This item has a quantity. Raise that instead of adding copies.")
@@ -766,7 +774,7 @@ def add_copies(item_id: int, body: sc.CopiesIn):
 
 @app.delete("/api/items/{item_id}")
 def delete_item(item_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         photos = rows(conn, "SELECT filename, thumb FROM photos WHERE item_id=?", (item_id,))
         conn.execute("DELETE FROM items WHERE id=?", (item_id,))
     for p in photos:
@@ -988,7 +996,8 @@ def upload_photos(item_id: int, files: list[UploadFile] = File(...)):
     # 2) write files + rows; if anything fails, remove the files again
     written, saved = [], []
     try:
-        with db.session() as conn:
+        with db.session(write=True) as conn:
+            need(conn, "SELECT id FROM items WHERE id=?", (item_id,), "Item")            # not deleted in the meantime
             has_cover = bool(one(conn, "SELECT id FROM photos WHERE item_id=? AND is_cover=1", (item_id,)))
             last = conn.execute("SELECT COALESCE(MAX(sort), -1) FROM photos WHERE item_id=?", (item_id,)).fetchone()[0]
             for full_bytes, thumb_bytes in processed:
@@ -1051,7 +1060,7 @@ def photos_zip(ids: str):
 
 @app.delete("/api/photos/{photo_id}")
 def delete_photo(photo_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         p = need(conn, "SELECT * FROM photos WHERE id=?", (photo_id,), "Photo")
         conn.execute("DELETE FROM photos WHERE id=?", (photo_id,))
         if p["is_cover"]:  # promote the next photo to cover
@@ -1064,7 +1073,7 @@ def delete_photo(photo_id: int):
 
 @app.post("/api/photos/{photo_id}/cover")
 def set_cover(photo_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         p = need(conn, "SELECT * FROM photos WHERE id=?", (photo_id,), "Photo")
         conn.execute("UPDATE photos SET is_cover=0 WHERE item_id=?", (p["item_id"],))
         conn.execute("UPDATE photos SET is_cover=1 WHERE id=?", (photo_id,))
@@ -1073,7 +1082,7 @@ def set_cover(photo_id: int):
 
 @app.post("/api/items/{item_id}/photos/reorder")
 def reorder_photos(item_id: int, body: sc.ReorderIn):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         for n, pid in enumerate(body.ids):
             conn.execute("UPDATE photos SET sort=? WHERE id=? AND item_id=?", (n, pid, item_id))
         return {"ok": True}
@@ -1082,7 +1091,7 @@ def reorder_photos(item_id: int, body: sc.ReorderIn):
 # ------------------------------------------------------------------ listings
 @app.post("/api/items/{item_id}/listings")
 def add_listing(item_id: int, body: sc.ListingCreate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         item = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
         check_platform_open(conn, body.platform_id)
         conn.execute("INSERT INTO listings (item_id, platform_id, url, price_cents, listed_at, active) VALUES (?,?,?,?,?,1)",
@@ -1094,7 +1103,7 @@ def add_listing(item_id: int, body: sc.ListingCreate):
 
 @app.patch("/api/listings/{listing_id}")
 def update_listing(listing_id: int, body: sc.ListingUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         l = need(conn, "SELECT * FROM listings WHERE id=?", (listing_id,), "Listing")
         sent = body.model_fields_set
         conn.execute("UPDATE listings SET url=?, price_cents=?, active=? WHERE id=?",
@@ -1108,7 +1117,7 @@ def update_listing(listing_id: int, body: sc.ListingUpdate):
 
 @app.delete("/api/listings/{listing_id}")
 def delete_listing(listing_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         l = one(conn, "SELECT item_id FROM listings WHERE id=?", (listing_id,))
         if l:
             conn.execute("DELETE FROM listings WHERE id=?", (listing_id,))
@@ -1117,10 +1126,11 @@ def delete_listing(listing_id: int):
 
 
 # ------------------------------------------------------------------ sales (an item can have many)
-def sale_columns(conn, body: sc.SaleIn, keep_platform_id=None):
-    """Validate a sale and compute its fee: (price + shipping charged) x pct + fixed, unless a total fee is given."""
+def sale_columns(conn, body: sc.SaleIn, old=None):
+    """Validate a sale and compute its fee: (price + shipping charged) x pct + fixed, unless a total fee is given.
+    old = the sale that is edited: it may keep an archived platform, and it keeps its date when none is sent."""
     if body.platform_id:
-        check_platform_open(conn, body.platform_id, keep_platform_id)
+        check_platform_open(conn, body.platform_id, old["platform_id"] if old else None)
     sold = to_cents(body.sold_price)
     ship_charged = to_cents(body.shipping_charged) or 0
     fixed = to_cents(body.fee_fixed) or 0
@@ -1129,7 +1139,7 @@ def sale_columns(conn, body: sc.SaleIn, keep_platform_id=None):
         "platform_id": body.platform_id, "quantity": body.quantity, "sold_price_cents": sold,
         "shipping_charged_cents": ship_charged, "shipping_cost_cents": to_cents(body.shipping_cost) or 0,
         "fee_pct": body.fee_pct, "fee_fixed_cents": fixed, "fee_amount_cents": fee,
-        "sold_at": (body.sold_at or date.today()).isoformat(), "shipped": 1 if body.shipped else 0,
+        "sold_at": body.sold_at.isoformat() if body.sold_at else old["sold_at"] if old else date.today().isoformat(), "shipped": 1 if body.shipped else 0,
     }
 
 
@@ -1141,7 +1151,7 @@ def check_units(conn, item, quantity, exclude_sale_id=None):
 
 @app.post("/api/items/{item_id}/sales")
 def add_sale(item_id: int, body: sc.SaleIn):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         item = need(conn, "SELECT * FROM items WHERE id=?", (item_id,), "Item")
         check_units(conn, item, body.quantity)
         v = sale_columns(conn, body)
@@ -1152,11 +1162,11 @@ def add_sale(item_id: int, body: sc.SaleIn):
 
 @app.put("/api/sales/{sale_id}")
 def update_sale(sale_id: int, body: sc.SaleIn):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         sale = need(conn, "SELECT * FROM sales WHERE id=?", (sale_id,), "Sale")
         item = need(conn, "SELECT * FROM items WHERE id=?", (sale["item_id"],), "Item")
         check_units(conn, item, body.quantity, exclude_sale_id=sale_id)
-        v = sale_columns(conn, body, keep_platform_id=sale["platform_id"])
+        v = sale_columns(conn, body, old=sale)
         conn.execute(f"UPDATE sales SET {', '.join(k + '=?' for k in v)} WHERE id=?", list(v.values()) + [sale_id])
         sync_status(conn, item["id"])
         return load_items(conn, item["id"])[0]
@@ -1164,7 +1174,7 @@ def update_sale(sale_id: int, body: sc.SaleIn):
 
 @app.patch("/api/sales/{sale_id}")
 def mark_shipped(sale_id: int, body: sc.SaleUpdate):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         sale = need(conn, "SELECT item_id FROM sales WHERE id=?", (sale_id,), "Sale")
         conn.execute("UPDATE sales SET shipped=? WHERE id=?", (1 if body.shipped else 0, sale_id))
         sync_status(conn, sale["item_id"])
@@ -1173,7 +1183,7 @@ def mark_shipped(sale_id: int, body: sc.SaleUpdate):
 
 @app.delete("/api/sales/{sale_id}")
 def delete_sale(sale_id: int):
-    with db.session() as conn:
+    with db.session(write=True) as conn:
         sale = need(conn, "SELECT * FROM sales WHERE id=?", (sale_id,), "Sale")
         conn.execute("DELETE FROM sales WHERE id=?", (sale_id,))
         sync_status(conn, sale["item_id"])
@@ -1193,11 +1203,11 @@ def dashboard():
     with db.session() as conn:
         items = load_items(conn, internal=True)
         stale_days = get_settings(conn)["stale_days"]
-    month_start = date.today().replace(day=1).isoformat()
+    this_month = date.today().isoformat()[:7]                  # YYYY-MM
     stock = [i for i in items if i["status"] in OPEN_STATUSES and i["remaining"] > 0]
     listed = [i for i in stock if i["status"] == "listed"]
     all_sales = [(i, m) for i in items for m in i["_c"]["sales"]]                  # (item, sale-in-cents)
-    month = [(i, m) for i, m in all_sales if m["sold_at"] >= month_start]
+    month = [(i, m) for i, m in all_sales if m["sold_at"][:7] == this_month]
 
     def totals(group):
         return {"count": len(group), "units": sum(m["quantity"] for _, m in group),
@@ -1245,7 +1255,7 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Other costs each", "Asking each",
-                "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Fees", "Shipping cost", "Profit"] + field_labels)
+                "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Profit"] + field_labels)
     for i in items:
         sold = i["sales"]
         spec_by_label = {x["label"]: x["value"] for x in i["spec_text"]}
@@ -1256,6 +1266,7 @@ def export_csv():
                     csv_safe(i["serial"]), csv_safe(i["location"]), i["date_acquired"] or "",
                     csv_safe(i["notes"]),
                     round(sum(s["sold_price"] for s in sold), 2) if sold else "",
+                    round(sum(s["shipping_charged"] for s in sold), 2) if sold else "",
                     round(sum(s["fee_amount"] for s in sold), 2) if sold else "",
                     round(sum(s["shipping_cost"] for s in sold), 2) if sold else "",
                     i["profit_total"] if i["profit_total"] is not None else ""]
@@ -1283,7 +1294,7 @@ def data_info():
 # ------------------------------------------------------------------ CSV import (Settings > Data)
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
 BASE_TARGETS = [("title", "Title"), ("asset_tag", "Asset tag"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
-                ("quantity", "Quantity"), ("cost", "Cost each"), ("other_cost", "Other costs each"), ("asking_price", "Asking price each"),
+                ("quantity", "Quantity"), ("units_sold", "Units already sold (taken off the quantity)"), ("cost", "Cost each"), ("other_cost", "Other costs each"), ("asking_price", "Asking price each"),
                 ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
                 ("date_acquired", "Date acquired"), ("notes", "Notes")]
 MAX_PER_ROW = 500                                              # most laptops one row can stand for
@@ -1310,7 +1321,7 @@ def read_csv_upload(upload):
 @app.post("/api/import/preview")
 def import_preview(file: UploadFile = File(...)):
     """Read the file and suggest which column is which. Nothing is saved."""
-    headers, data = read_csv_upload(file)
+    headers, data, _ = read_csv_upload(file)
     with db.session() as conn:
         targets = import_targets(conn)
         categories = rows(conn, "SELECT id, name FROM categories ORDER BY sort, name")
@@ -1333,8 +1344,9 @@ def option_id(conn, list_id, value, made):
     return conn.execute("INSERT INTO list_options (list_id, value, sort) VALUES (?,?,?)", (list_id, value, last + 1)).lastrowid
 
 
-def run_import(conn, data, mapping, default_category_id):
-    """Insert every usable row (the caller commits, or rolls back for a dry run). Returns the report."""
+def run_import(conn, data, numbers, mapping, default_category_id):
+    """Insert every usable row (the caller commits, or rolls back for a dry run). Returns the report.
+    numbers = the row number in the spreadsheet of each row in data."""
     targets = {t["key"] for t in import_targets(conn)}
     seen = set()
     for t in mapping:
@@ -1367,8 +1379,10 @@ def run_import(conn, data, mapping, default_category_id):
         if len(report["errors"]) < MAX_REPORTED:
             report["errors"].append({"row": n, "message": message})
 
-    for n, raw in enumerate(data, start=2):                    # n = the row's line number in the spreadsheet
+    for n, raw in zip(numbers, data):
         report["total"] += 1
+        conn.execute("SAVEPOINT import_row")                   # a row counts completely or not at all: no dropdown choices from a row that is left out
+        added, choices_before = False, made[0]
         cell = lambda t: ci.clean_cell(raw[col[t]]) if t in col else ""
         try:
             title = cell("title")
@@ -1410,7 +1424,7 @@ def run_import(conn, data, mapping, default_category_id):
                 if field["type"] == "dropdown":
                     specs[field["key"]] = option_id(conn, field["list_id"], value, made)
                 elif field["type"] == "number":
-                    specs[field["key"]] = float(ci.parse_number(value, label))
+                    specs[field["key"]] = float(ci.parse_number(value, label, measure=True))
                 elif field["type"] == "yesno":
                     specs[field["key"]] = ci.parse_yesno(value, label)
                 else:
@@ -1418,10 +1432,14 @@ def run_import(conn, data, mapping, default_category_id):
 
             # laptops: a row with quantity 3 (serials one per line) becomes 3 items; anything else is one item with a quantity
             serials, quantity = [cell("serial")], ci.parse_int(cell("quantity"), "Quantity") or 1
+            quantity -= ci.parse_int(cell("units_sold"), "Units sold") or 0
+            if quantity < 1:                                   # all of them are gone
+                report["skipped_sold"] += 1
+                continue
             if category_id in own_entry:
                 if quantity > MAX_PER_ROW:
                     raise ci.CsvError(f"Quantity {quantity} is too much for one row here: every piece becomes its own entry ({MAX_PER_ROW} at most)")
-                lines = [x.strip() for x in cell("serial").split("\n") if x.strip()]
+                lines = [x.strip() for x in cell("serial").splitlines() if x.strip()]
                 serials, quantity = lines + [""] * (max(quantity, 1) - len(lines)), 1
             new = [x for x in serials if (title.lower(), x.lower()) not in existing]
             if not new:                                        # already in Flipr (same title + serial): skip, so re-importing is safe
@@ -1440,12 +1458,18 @@ def run_import(conn, data, mapping, default_category_id):
                 insert_item(conn, body)
             report["imported"] += 1
             report["items_added"] += len(bodies)
+            added = True
         except ci.CsvError as e:
             problem(n, str(e))
         except ValidationError as e:
             problem(n, "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()))
         except HTTPException as e:
             problem(n, str(e.detail))
+        finally:
+            if not added:
+                conn.execute("ROLLBACK TO import_row")
+                made[0] = choices_before
+            conn.execute("RELEASE import_row")
     report["created_options"] = made[0]
     return report
 
@@ -1453,7 +1477,7 @@ def run_import(conn, data, mapping, default_category_id):
 @app.post("/api/import")
 def import_csv(file: UploadFile = File(...), mapping: str = Form(...), default_category_id: str = Form(""), dry_run: str = Form("1")):
     """Import items from a CSV. mapping = JSON list with one target per column ('' = skip). dry_run=1 only reports what would happen."""
-    headers, data = read_csv_upload(file)
+    headers, data, numbers = read_csv_upload(file)
     try:
         mapping_list = json.loads(mapping)
         assert isinstance(mapping_list, list) and all(isinstance(m, str) for m in mapping_list) and len(mapping_list) == len(headers)
@@ -1466,7 +1490,8 @@ def import_csv(file: UploadFile = File(...), mapping: str = Form(...), default_c
     dry = dry_run != "0"
     conn = db.connect()
     try:
-        report = run_import(conn, data, mapping_list, default_cat)
+        conn.execute("BEGIN IMMEDIATE")                        # see db.session(write=True)
+        report = run_import(conn, data, numbers, mapping_list, default_cat)
         conn.rollback() if dry else conn.commit()              # a dry run does the real work, then undoes it, so the numbers are exact
     except Exception:
         conn.rollback()
@@ -1596,18 +1621,24 @@ def restore_backup(file: UploadFile = File(...)):
         for old in sorted(os.listdir(safety_dir))[:-SAFETY_KEEP]:
             os.remove(os.path.join(safety_dir, old))
 
-        # database: copy the backup's pages into the live database in one transaction (no file swapping under the WAL)
-        src = sqlite3.connect(db_file)
-        dst = db.connect()
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-        # photos: swap the whole folder by rename, then drop the old one
+        # photos: swap the whole folder by rename; the old one stays until the database is in place too
         old_photos = os.path.join(work, "old-photos")
         os.rename(db.PHOTO_DIR, old_photos)
-        os.rename(photo_dir, db.PHOTO_DIR)
+        try:
+            os.rename(photo_dir, db.PHOTO_DIR)
+            # database: copy the backup's pages into the live database in one transaction (no file swapping under the WAL)
+            src = sqlite3.connect(db_file)
+            dst = db.connect()
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        except Exception:                                       # nothing was restored, so today's photos go back
+            if os.path.isdir(db.PHOTO_DIR):
+                os.rename(db.PHOTO_DIR, photo_dir)
+            os.rename(old_photos, db.PHOTO_DIR)
+            raise
         db.init_db()                                              # upgrades an older backup to the current schema
     finally:
         shutil.rmtree(work, ignore_errors=True)

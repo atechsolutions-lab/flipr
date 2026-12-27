@@ -15,12 +15,22 @@ def test_suggest_mapping_uses_synonyms_and_field_labels_once_each():
 
 def test_read_csv_handles_semicolons_bom_and_ragged_rows():
     data = "﻿title;cost\nA;1\nB\n\n".encode("utf-8")
-    headers, rows = ci.read_csv(data)
-    assert headers == ["title", "cost"] and rows == [["A", "1"], ["B", ""]]
+    headers, rows, numbers = ci.read_csv(data)
+    assert headers == ["title", "cost"] and rows == [["A", "1"], ["B", ""]] and numbers == [2, 3]
+
+
+def test_read_csv_counts_blank_lines_so_row_numbers_match_the_spreadsheet():
+    assert ci.read_csv(b'title,notes\n\nA,"two\nlines"\n,\nB,\n')[2] == [3, 5]          # a cell with two lines is still one row
+
+
+def test_read_csv_reads_old_mac_line_ends_and_explains_a_broken_file():
+    assert ci.read_csv(b"title,cost\rA,1\rB,2\r")[1] == [["A", "1"], ["B", "2"]]
+    with pytest.raises(ci.CsvError, match="missing closing quote"):
+        ci.read_csv(b'title,cost\nA,"' + b"x" * 200_000)
 
 
 def test_read_csv_falls_back_to_windows_1252():
-    headers, rows = ci.read_csv("title,notes\nCafé,é\n".encode("cp1252"))
+    headers, rows, _ = ci.read_csv("title,notes\nCafé,é\n".encode("cp1252"))
     assert rows[0] == ["Café", "é"]
 
 
@@ -64,6 +74,16 @@ def test_a_decimal_comma_is_not_read_as_thousands(text, expected):
 def test_unclear_commas_are_refused_instead_of_guessed(text):
     with pytest.raises(ci.CsvError):
         ci.parse_number(text, "Cost")
+
+
+@pytest.mark.parametrize("text", ["1.234", "12.345", "1.234.567"])
+def test_a_dot_and_three_digits_is_refused_for_money_but_fine_for_a_measure(text):
+    with pytest.raises(ci.CsvError, match="unclear"):
+        ci.parse_number(text, "Cost")
+    with pytest.raises(ci.CsvError):
+        ci.parse_int(text, "Quantity")
+    assert ci.parse_number("1.234", "Weight", measure=True) == "1.234"
+    assert ci.parse_number("0.125", "Cost") == "0.125" and ci.parse_number("1234.500", "Cost") == "1234.500"
 
 
 # ---------------------------------------------------------------- API
@@ -212,3 +232,45 @@ def test_a_laptop_row_with_several_serials_becomes_several_entries(client, lapto
 def test_one_row_cannot_flood_the_stock_with_laptops(client, laptop):
     r = upload(client, "title,qty\nToo many,501\n", ["title", "quantity"], False, laptop["id"]).json()
     assert r["items_added"] == 0 and r["error_count"] == 1 and "too much" in r["errors"][0]["message"]
+
+
+# ---------------------------------------------------------------- a row counts completely or not at all
+def choices(client, name):
+    return {o["value"]: o["archived"] for l in client.get("/api/meta").json()["lists"] if l["name"] == name for o in l["options"]}
+
+
+def test_rows_that_are_left_out_add_no_dropdown_choices(client, meta, laptop):
+    brand = next(f for f in meta["fields"] if f["label"] == "Brand")
+    mapping = ["title", f"field:{brand['id']}", "cost"]
+    assert upload(client, "title,Brand,cost\nHere already,HP,5\n", mapping, False, laptop["id"]).json()["imported"] == 1
+    r = upload(client, "title,Brand,cost\nBad cost,Ghostbrand,abc\nHere already,Dupbrand,5\nFine,Realbrand,5\n", mapping, False, laptop["id"]).json()
+    assert (r["imported"], r["error_count"], r["duplicate_count"], r["created_options"]) == (1, 1, 1, 1)
+    assert "Realbrand" in choices(client, "Brand") and not {"Ghostbrand", "Dupbrand"} & set(choices(client, "Brand"))
+
+
+def test_a_row_that_fails_halfway_leaves_no_laptops_behind(client, laptop):
+    csv_text = 'title,qty,serial,tag\nHalf row,2,"HR-1\n' + "x" * 301 + '",\n'
+    r = upload(client, csv_text, ["title", "quantity", "serial", "asset_tag"], False, laptop["id"]).json()
+    assert r["items_added"] == 0 and r["error_count"] == 1 and "Half row" not in titles(client)
+
+
+def test_row_numbers_in_the_report_match_the_spreadsheet(client, laptop):
+    r = upload(client, "title,cost\n\n\nWrong price,abc\n", ["title", "cost"], True, laptop["id"]).json()
+    assert r["errors"][0]["row"] == 4
+
+
+def test_old_mac_file_does_not_crash_the_import(client, laptop):
+    r = client.post("/api/import/preview", files={"file": ("mac.csv", b"title,cost\rMac row,5\r", "text/csv")})
+    assert r.status_code == 200 and r.json()["row_count"] == 1
+    r = client.post("/api/import/preview", files={"file": ("big.csv", b'title\n"' + b"x" * 200_000, "text/csv")})
+    assert r.status_code == 400 and "closing quote" in r.json()["detail"]
+
+
+def test_units_already_sold_do_not_come_back(client, ram):
+    csv_text = "title,Qty,Units sold\nPartly sold RAM,10,3\nAll sold RAM,4,4\nUntouched RAM,2,0\n"
+    p = client.post("/api/import/preview", files={"file": ("e.csv", csv_text.encode(), "text/csv")}).json()
+    assert p["suggested"] == ["title", "quantity", "units_sold"]
+    r = upload(client, csv_text, p["suggested"], False, ram["id"]).json()
+    assert r["imported"] == 2 and r["skipped_sold"] == 1
+    left = {i["title"]: i["quantity"] for i in client.get("/api/items").json()}
+    assert left["Partly sold RAM"] == 7 and left["Untouched RAM"] == 2 and "All sold RAM" not in left
