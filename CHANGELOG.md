@@ -4,6 +4,10 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.4.1
+### Fixed
+- Sales: filling in "Your shipping cost (label)" replaced a fee you typed yourself by the calculated one, so the profit was wrong. The fee now stays. It is still calculated again when you change the price, the shipping paid by the buyer, the fee % or the platform.
+
 ## 2.4.0
 ### Added
 - Auto save: changes to an item's details and specs save by themselves, a moment after you stop typing and when you leave the field, the page or the app. The bottom of the page says "Saved", or why it could not be saved. A new item is still added with "Save item".

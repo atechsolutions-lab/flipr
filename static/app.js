@@ -989,7 +989,7 @@ async function openSaleModal(item, sale) {
     out.profitLabel.textContent = item.cost == null ? 'Profit (no cost entered!)' : `Profit (after ${money(cost)} cost)`;
   }
   const driver = (key) => (e) => { v[key] = e.target.value; manualFee = false; if (key === 'sold_price') priceTouched = true; recalc(); };
-  const numIn = (key, label, extra) => h('label', { class: 'f' }, label, h('input', { type: 'number', step: 'any', min: '0', value: v[key], ...extra, oninput: driver(key) }));
+  const numIn = (key, label, oninput) => h('label', { class: 'f' }, label, h('input', { type: 'number', step: 'any', min: '0', value: v[key], oninput }));
   const feeIn = h('input', { type: 'number', step: 'any', min: '0', value: v.fee_amount, oninput: (e) => { v.fee_amount = e.target.value; manualFee = true; recalc(); } });
   const pctIn = h('input', { type: 'number', step: 'any', min: '0', max: '100', value: v.fee_pct, oninput: driver('fee_pct') });
   const fixIn = h('input', { type: 'number', step: 'any', min: '0', value: v.fee_fixed, oninput: driver('fee_fixed') });
@@ -1010,7 +1010,8 @@ async function openSaleModal(item, sale) {
       h('label', { class: 'f' }, 'Platform', platSel),
       item.quantity === 1 ? null : h('label', { class: 'f' }, `How many sold (max ${maxQty})`, qtyIn),
       h('label', { class: 'f' }, item.quantity === 1 ? 'Sold price' : 'Sold price (total for these)', priceIn),
-      numIn('shipping_charged', 'Shipping paid by buyer'), numIn('shipping_cost', 'Your shipping cost (label)'),
+      numIn('shipping_charged', 'Shipping paid by buyer', driver('shipping_charged')),
+      numIn('shipping_cost', 'Your shipping cost (label)', (e) => { v.shipping_cost = e.target.value; recalc(); }),   // no part of the fee: a typed fee stays
       h('label', { class: 'f' }, 'Fee %', pctIn), h('label', { class: 'f' }, 'Fixed fee', fixIn),
       h('label', { class: 'f' }, 'Fee total (auto, editable)', feeIn),
       h('label', { class: 'f' }, 'Date sold', h('input', { type: 'date', value: v.sold_at, oninput: (e) => { v.sold_at = e.target.value; } })),
