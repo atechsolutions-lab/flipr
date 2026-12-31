@@ -4,7 +4,8 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
-## Unreleased
+## 2.4.3
+Fixes from a check of the whole project. The database does not change.
 ### Fixed
 - Add item: photos picked for a new item were lost without a question when you left the page before saving.
 - Add item: if the connection dropped right after saving, the form stayed up and saving again added the item twice.
