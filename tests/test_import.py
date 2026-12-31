@@ -157,6 +157,12 @@ def test_sold_rows_are_skipped_and_unknown_status_gets_the_default(client, lapto
     assert "Sold thing" not in titles(client)
 
 
+def test_a_written_quantity_of_zero_is_not_imported_as_one_piece(client, laptop):
+    r = upload(client, "title,qty\nAll gone,0\nBlank means one,\n", ["title", "quantity"], False, laptop["id"]).json()
+    assert r["imported"] == 1 and r["skipped_sold"] == 1
+    assert "All gone" not in titles(client) and "Blank means one" in titles(client)
+
+
 def test_custom_field_values_and_dropdown_choices(client, meta, laptop):
     brand = next(f for f in meta["fields"] if f["label"] == "Brand")
     assert laptop["id"] in brand["category_ids"]

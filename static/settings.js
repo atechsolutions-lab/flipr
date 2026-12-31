@@ -109,7 +109,7 @@ async function listsTab(body) {
           const r = await guard(() => api('DELETE', `/api/lists/${cur.id}`)); if (r) route(); } }, icon('trash'), 'Delete')),
       newOpt,
       all.length ? '' : emptyState('No options yet.'),
-      all.map((o, n) => {
+      ...all.map((o, n) => {
         const count = usage[o.id] || 0;
         const move = (dir) => guard(async () => {
           const ids = all.map((x) => x.id); const j = n + dir; if (j < 0 || j >= ids.length) return;
@@ -118,7 +118,7 @@ async function listsTab(body) {
         });
         return h('div', { class: 'optrow' + (o.archived ? ' arch' : '') },
           h('input', { type: 'text', value: o.value, onchange: async (e) => {
-            const r = await guard(() => api('PATCH', `/api/options/${o.id}`, { value: e.target.value })); if (!r) e.target.value = o.value; else toast('Renamed'); } }),
+            const r = await guard(() => api('PATCH', `/api/options/${o.id}`, { value: e.target.value })); if (!r) e.target.value = o.value; else { toast('Renamed'); await loadMeta(); } } }),
           h('span', { class: 'muted nowrap' }, count ? `${count} item${count > 1 ? 's' : ''}` : 'unused'),
           h('div', { class: 'row-actions' },
             cur.manual ? [h('button', { class: 'small icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => move(-1) }, icon('up')), h('button', { class: 'small icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => move(1) }, icon('down'))] : null,
@@ -150,8 +150,8 @@ function fieldsTab(body) {
     h('thead', {}, h('tr', {}, h('th', {}, 'Field'), h('th', {}, 'Type'), cats.map((c) => h('th', { class: 'c' }, c.name)), h('th', {}, ''))),
     h('tbody', {}, fields.length ? fields.map((f) => h('tr', {},
       h('td', {}, h('input', { type: 'text', value: f.label, 'aria-label': 'Field name',
-        onchange: async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { label: e.target.value })); if (!r) e.target.value = f.label; else toast('Saved'); } }),
-        f.type === 'dropdown' ? fieldListSelect(f.list_id, async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { list_id: Number(e.target.value) })); if (r) toast('Saved'); else route(); }) : null),
+        onchange: async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { label: e.target.value })); if (!r) e.target.value = f.label; else { toast('Saved'); await loadMeta(); } } }),
+        f.type === 'dropdown' ? fieldListSelect(f.list_id, async (e) => { const r = await guard(() => api('PATCH', `/api/fields/${f.id}`, { list_id: Number(e.target.value) })); if (r) { toast('Saved'); await loadMeta(); } else route(); }) : null),
       h('td', {}, h('span', { class: 'badge' }, f.type)),
       cats.map((c) => h('td', { class: 'c' }, h('input', { type: 'checkbox', 'aria-label': `${f.label} in ${c.name}`, checked: f.category_ids.includes(c.id),
         onchange: async (e) => {
@@ -203,6 +203,7 @@ function addFieldForm(cur) {
   const inTitle = h('input', { type: 'checkbox' });
   const sync = () => { extra.hidden = type.value !== 'dropdown'; optsLabel.hidden = !!useList.value; };
   type.addEventListener('change', sync);
+  sync();                                            // Dropdown is already chosen: show its options box right away
 
   const add = () => guard(async () => {
     const f = await api('POST', '/api/fields', { label: label.value, type: type.value, list_id: useList.value ? Number(useList.value) : null,
@@ -278,7 +279,7 @@ function categoriesTab(body) {
             lst ? h('button', { class: 'small', title: 'Edit the choices in this dropdown', onclick: () => { catalogSection = 'lists'; pick.list = lst.id; route(); } },
               `${lst.options.filter((o) => !o.archived).length} options - edit`) : null),
           h('label', { class: 'f check' }, h('input', { type: 'checkbox', checked: !!f.in_title,
-            onchange: (e) => guard(async () => { await api('PUT', `/api/categories/${cur.id}/fields/${f.id}`, { in_title: e.target.checked }); }) }), 'In title'),
+            onchange: (e) => guard(async () => { await api('PUT', `/api/categories/${cur.id}/fields/${f.id}`, { in_title: e.target.checked }); await loadMeta(); }) }), 'In title'),
           h('div', { class: 'row-actions' },
             h('button', { class: 'small icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => move(-1) }, icon('up')),
             h('button', { class: 'small icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => move(1) }, icon('down')),

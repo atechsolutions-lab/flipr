@@ -4,6 +4,28 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## Unreleased
+### Fixed
+- Add item: photos picked for a new item were lost without a question when you left the page before saving.
+- Add item: if the connection dropped right after saving, the form stayed up and saving again added the item twice.
+- Photos: a picture with a transparent background turned black. It now gets a white one (photos uploaded before keep the black).
+- Sale window: the fee shown before saving could be 1 cent off from the fee that was saved.
+- Download photos: an asset tag with a "/" or ":" (from a CSV import) made stray folders or file names Windows can't open. Those characters become "_" in the file names.
+- Dropdowns: typing a choice and pressing Enter could pick another one that contains it ("SATA" gave "M.2 SATA"), and Enter without typing replaced the choice with the first one in the list.
+- CSV import: a row with quantity 0 was imported as one piece in stock. It is now skipped (an empty quantity still means one).
+- An asset tag with a "/" (from a CSV import) could not be looked up, so its QR label did not open the item.
+- With a password set, the browser could not load the home-screen app description (manifest).
+- Settings → Dropdown lists showed "[object HTMLDivElement]" text instead of the choices, so they could not be renamed, merged, archived, deleted or reordered.
+- After renaming a choice or field, or changing "In title", the item form kept the old names until a reload, and "Auto" put them in the title.
+- A stray file in the photos folder (such as a Mac's .DS_Store) made every new backup impossible to restore.
+- Settings → Categories: the options box for a new dropdown field was hidden until you switched the type away and back.
+- Sale window: after emptying "Fee total" the preview showed no fee, but the calculated fee was saved.
+- Restoring a tampered backup could make "Download photos" hand out, or deleting an item remove, files outside the photos folder.
+- CSV export: a field name starting with = + - or @ could run as a formula in a spreadsheet.
+- Photos: a comment stored inside a JPEG, PNG or GIF file was kept in the uploaded photo. It is now removed (photos uploaded before keep it).
+- Download photos: an asset tag of ".." (from a CSV import) put a "../" folder in the zip. A leading dot in a tag now becomes "_" in the file names.
+- Restore: a damaged or password-protected backup zip gave "Internal Server Error". It now says which file in the zip is the problem. Nothing was or is changed.
+
 ## 2.4.2
 Fixes from a full review of the code. The database does not change.
 ### Fixed

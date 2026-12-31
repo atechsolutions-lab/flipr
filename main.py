@@ -19,6 +19,7 @@ import sqlite3
 import tempfile
 import uuid
 import zipfile
+import zlib
 from base64 import b64decode
 from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
@@ -912,7 +913,7 @@ def get_item(item_id: int):
     return dict(found, same_model=[{k: i[k] for k in keys} for i in same])
 
 
-@app.get("/api/tag/{tag}")
+@app.get("/api/tag/{tag:path}")          # :path because a tag that came with a CSV import may hold a "/"
 def find_by_tag(tag: str):
     """Which item has this asset tag? (QR codes link to #/tag/FL-000042, which the app resolves with this.)"""
     with db.session() as conn:
@@ -953,6 +954,12 @@ def listing_text(item_id: int):
 MAX_FULL, MAX_THUMB = 1600, 400
 
 
+def photo_path(name):
+    """Where a photo file is. Only the last part of the name counts: a restored database may hold anything, and no name may
+    reach outside the photos folder."""
+    return os.path.join(db.PHOTO_DIR, os.path.basename(name))
+
+
 def remove_photo_files(p):
     """Delete a photo's files, unless another item still shows them (copies made with "Add more like this" share the files)."""
     with db.session() as conn:
@@ -960,14 +967,19 @@ def remove_photo_files(p):
             return
     for name in (p["filename"], p["thumb"]):
         try:
-            os.remove(os.path.join(db.PHOTO_DIR, name))
-        except FileNotFoundError:
+            os.remove(photo_path(name))
+        except (FileNotFoundError, IsADirectoryError):      # ".." is a folder, not a photo
             pass
 
 
 def process_image(data):
     """Decode, fix rotation, strip metadata (incl. GPS) and make a full-size + thumbnail JPEG, all in memory."""
-    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:     # JPEG has no transparency: put it on white, or it turns black
+        img = img.convert("RGBA")
+        img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
+    img = img.convert("RGB")
+    img.info.pop("comment", None)          # the JPEG step would copy a comment block from the original into the new file
     result = []
     for size, quality in ((MAX_FULL, 85), (MAX_THUMB, 80)):
         copy = img.copy()
@@ -1027,6 +1039,12 @@ def safe_name(text):
     return text.strip(" .")
 
 
+def file_tag(tag):
+    """An asset tag as part of a file name. A tag that came with a CSV import may hold a "/" or ":", or start with a dot
+    (a tag ".." would become a "../" folder in the zip)."""
+    return re.sub(r'^\.|[<>:"/\\|?*\x00-\x1f]', "_", tag)
+
+
 @app.get("/api/photos.zip")
 def photos_zip(ids: str):
     """Download the photos of these items (ids=5,12) in one zip. Several items: one folder per item, e.g. "FL-000005 HP ProBook 455 G8/".
@@ -1037,7 +1055,7 @@ def photos_zip(ids: str):
         for item_id in wanted:
             item = one(conn, "SELECT asset_tag, title FROM items WHERE id=?", (item_id,))
             photos = rows(conn, "SELECT filename FROM photos WHERE item_id=? ORDER BY is_cover DESC, sort, id", (item_id,))
-            files = [f for f in (os.path.join(db.PHOTO_DIR, p["filename"]) for p in photos) if os.path.isfile(f)]
+            files = [f for f in (photo_path(p["filename"]) for p in photos) if os.path.isfile(f)]
             if files:
                 found.append((item, files))
     if not found:
@@ -1047,13 +1065,14 @@ def photos_zip(ids: str):
         zip_path = os.path.join(tmp, "photos.zip")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:       # photos are already compressed
             for item, files in found:
-                folder = f"{item['asset_tag']} {safe_name(item['title'])}".strip() + "/" if len(found) > 1 else ""
+                tag = file_tag(item["asset_tag"])
+                folder = f"{tag} {safe_name(item['title'])}".strip() + "/" if len(found) > 1 else ""
                 for n, full in enumerate(files, 1):
-                    z.write(full, f"{folder}{item['asset_tag']}-{n}{os.path.splitext(full)[1]}")
+                    z.write(full, f"{folder}{tag}-{n}{os.path.splitext(full)[1]}")
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    name = f"{found[0][0]['asset_tag']}-photos.zip" if len(found) == 1 else f"flipr-photos-{datetime.now():%Y-%m-%d}.zip"
+    name = f"{file_tag(found[0][0]['asset_tag'])}-photos.zip" if len(found) == 1 else f"flipr-photos-{datetime.now():%Y-%m-%d}.zip"
     return FileResponse(zip_path, media_type="application/zip", filename=name,
                         background=BackgroundTask(shutil.rmtree, tmp, True))     # delete the temp folder after sending
 
@@ -1255,7 +1274,8 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Other costs each", "Asking each",
-                "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Profit"] + field_labels)
+                "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Profit"]
+               + [csv_safe(label) for label in field_labels])
     for i in items:
         sold = i["sales"]
         spec_by_label = {x["label"]: x["value"] for x in i["spec_text"]}
@@ -1431,7 +1451,8 @@ def run_import(conn, data, numbers, mapping, default_category_id):
                     specs[field["key"]] = value[:300]
 
             # laptops: a row with quantity 3 (serials one per line) becomes 3 items; anything else is one item with a quantity
-            serials, quantity = [cell("serial")], ci.parse_int(cell("quantity"), "Quantity") or 1
+            serials, quantity = [cell("serial")], ci.parse_int(cell("quantity"), "Quantity")
+            quantity = 1 if quantity == "" else quantity       # an empty cell is one piece; a written 0 is none
             quantity -= ci.parse_int(cell("units_sold"), "Units sold") or 0
             if quantity < 1:                                   # all of them are gone
                 report["skipped_sold"] += 1
@@ -1520,7 +1541,8 @@ def build_backup(folder):
                                                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
         for name in sorted(os.listdir(db.PHOTO_DIR)):
             full = os.path.join(db.PHOTO_DIR, name)
-            if os.path.isfile(full):
+            # only names restore accepts: a stray .DS_Store (Mac on a network share) would make the whole backup unrestorable
+            if PHOTO_NAME.match(name) and os.path.isfile(full):
                 z.write(full, "photos/" + name, compress_type=zipfile.ZIP_STORED)   # photos are already compressed
     return zip_path
 
@@ -1572,12 +1594,15 @@ def read_backup(upload_path, work):
             if i.filename == "manifest.json":                   # optional (older backups have none); unreadable = ignored
                 try:
                     manifest = json.loads(z.read(i)[:65536])
-                except ValueError:
+                except (ValueError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):      # damaged or password protected too
                     pass
                 continue
             target = db_file if i.filename == "inventory.db" else os.path.join(photo_dir, i.filename.split("/", 1)[1])
-            with z.open(i) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            try:
+                with z.open(i) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):      # RuntimeError: password protected
+                raise HTTPException(400, f"{i.filename} in this zip is damaged or password protected, so nothing was restored.")
     # the database itself must be healthy and not newer than this version of Flipr
     try:
         conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)

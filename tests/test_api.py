@@ -151,6 +151,15 @@ def test_photo_upload_strips_to_jpeg_and_sets_cover(client, make_item):
     assert max(img.size) == 1600
 
 
+def test_a_transparent_picture_gets_a_white_background(client, make_item):
+    it = make_item()
+    buf = io.BytesIO()
+    Image.new("RGBA", (30, 20), (0, 0, 0, 0)).save(buf, "PNG")      # JPEG has no transparency: without a background it turns black
+    saved = client.post(f"/api/items/{it['id']}/photos", files=[("files", ("a.png", buf.getvalue(), "image/png"))]).json()
+    for name in (saved[0]["filename"], saved[0]["thumb"]):
+        assert Image.open(os.path.join(db.PHOTO_DIR, name)).getpixel((5, 5)) == (255, 255, 255)
+
+
 def test_bad_file_in_a_batch_saves_nothing(client, make_item):
     it = make_item()
     before = set(os.listdir(db.PHOTO_DIR))
@@ -299,6 +308,20 @@ def test_restore_brings_back_items_and_photos(client, make_item):
     assert client.get("/api/meta").status_code == 200                           # app still healthy afterwards
 
 
+def test_a_stray_file_in_the_photos_folder_does_not_spoil_the_backup(client, make_item):
+    # a Mac browsing the data folder over the network leaves .DS_Store behind; restore refused the whole backup
+    make_item(title="Backed up beside a stray file")
+    stray = os.path.join(db.PHOTO_DIR, ".DS_Store")
+    with open(stray, "wb") as fh:
+        fh.write(b"x")
+    try:
+        r = restore(client, client.get("/api/backup.zip").content)
+        assert r.status_code == 200, r.text
+    finally:
+        if os.path.exists(stray):
+            os.remove(stray)
+
+
 def test_restore_safety_copy_holds_the_replaced_data(client, make_item):
     backup = client.get("/api/backup.zip").content
     marker = make_item(title="Only in the safety copy")
@@ -359,6 +382,31 @@ def test_restore_upgrades_an_older_backup(client, tmp_path):
     live = db.connect()
     assert live.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     live.close()
+
+
+def test_a_restored_database_cannot_reach_files_outside_the_photos_folder(client, make_item, tmp_path):
+    it = make_item(title="Photo row that points elsewhere")
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"NOT A PHOTO")
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/backup.zip").content)) as z:
+        (tmp_path / "inventory.db").write_bytes(z.read("inventory.db"))
+    conn = sqlite3.connect(tmp_path / "inventory.db")
+    conn.execute("INSERT INTO photos (item_id, filename, thumb, is_cover) VALUES (?,?,?,1)", (it["id"], str(outside), str(outside)))
+    conn.commit()
+    conn.close()
+    assert restore(client, make_zip({"inventory.db": (tmp_path / "inventory.db").read_bytes()})).status_code == 200
+    assert client.get("/api/photos.zip", params={"ids": str(it["id"])}).status_code == 404      # nothing to download
+    assert client.delete(f"/api/items/{it['id']}").status_code == 200
+    assert outside.read_bytes() == b"NOT A PHOTO"                                               # and nothing deleted
+
+
+def test_export_header_is_not_run_as_a_formula(client):
+    field = client.post("/api/fields", json={"label": "=1+1", "type": "text"}).json()
+    try:
+        header = client.get("/api/export.csv").content.decode("utf-8-sig").splitlines()[0]
+        assert header.split(",")[-1] == "'=1+1"
+    finally:
+        client.delete(f"/api/fields/{field['id']}")
 
 
 def test_restore_requires_password(client, monkeypatch):
@@ -516,6 +564,11 @@ def test_tag_lookup_finds_the_item_ignoring_case(client, make_item):
     assert client.get("/api/tag/FL-999999").status_code == 404
 
 
+def test_tag_lookup_works_for_an_imported_tag_with_a_slash(client, make_item):
+    it = make_item(asset_tag="PC/12")
+    assert client.get("/api/tag/PC%2F12").json() == {"id": it["id"]}             # how the app asks for it
+
+
 def test_public_url_setting_is_validated_and_trimmed(client):
     assert client.patch("/api/settings", json={"public_url": "https://flipr.example.com/"}).json()["public_url"] == "https://flipr.example.com"
     assert client.patch("/api/settings", json={"public_url": "ftp://nope"}).status_code == 422
@@ -586,6 +639,50 @@ def test_photos_of_several_items_get_a_folder_each(client, make_item):
     names = list(_zip(client.get("/api/photos.zip", params={"ids": ids})))
     folder = f"{a['asset_tag']} Dell 14 16GB 512GB A grade"
     assert names == [f"{b['asset_tag']} etc/{b['asset_tag']}-1.jpg", f"{folder}/{a['asset_tag']}-1.jpg", f"{folder}/{a['asset_tag']}-2.jpg"]   # a title can't break out of its folder
+
+
+def test_a_tag_with_a_slash_does_not_make_folders_in_the_photo_zip(client, make_item):
+    item = make_item(title="Old tag", asset_tag="IT/00:7")
+    _add_photos(client, item["id"], "red")
+    r = client.get("/api/photos.zip", params={"ids": str(item["id"])})
+    assert list(_zip(r)) == ["IT_00_7-1.jpg"]
+    assert 'filename="IT_00_7-photos.zip"' in r.headers["content-disposition"]
+
+
+def test_a_tag_of_dots_does_not_leave_the_photo_zip_folder(client, make_item):
+    a, b = make_item(title="...", asset_tag=".."), make_item(title="b", asset_tag="dots-other")
+    for item in (a, b):
+        _add_photos(client, item["id"], "red")
+    names = _zip(client.get("/api/photos.zip", params={"ids": f"{a['id']},{b['id']}"}))
+    assert len(list(names)) == 2 and not any(part in (".", "..") for n in names for part in n.split("/"))
+
+
+def test_comment_blocks_are_not_kept_in_photos():
+    for fmt in ("JPEG", "GIF"):
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 40), "red").save(buf, fmt, comment=b"private note")
+        assert b"private note" in buf.getvalue()
+        assert all(b"private note" not in out for out in main.process_image(buf.getvalue()))
+
+
+def test_a_damaged_backup_is_refused_with_a_reason(client, make_item):
+    make_item()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:                       # stored, so the changed byte below only breaks the checksum
+        z.writestr("inventory.db", b"A" * 100)
+    before = len(client.get("/api/items").json())
+    r = client.post("/api/restore", files={"file": ("b.zip", buf.getvalue().replace(b"AAAA", b"ABAA", 1), "application/zip")})
+    assert r.status_code == 400 and "damaged" in r.json()["detail"]
+    assert len(client.get("/api/items").json()) == before
+
+
+def test_a_damaged_manifest_does_not_stop_a_restore(client, make_item):
+    make_item()
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/backup.zip").content)) as z:
+        database = z.read("inventory.db")
+    data = make_zip({"manifest.json": b"M" * 50, "inventory.db": database})      # stored, so the changed byte breaks the checksum
+    r = restore(client, data.replace(b"MMMM", b"MXMM", 1))
+    assert r.status_code == 200 and r.json()["backup_app_version"] == ""
 
 
 def test_folder_names_are_cut_after_a_whole_word():

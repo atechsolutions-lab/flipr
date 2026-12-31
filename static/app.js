@@ -26,6 +26,8 @@ const today = () => { const d = new Date(); return [d.getFullYear(), String(d.ge
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const round2 = (x) => Math.round(x * 100) / 100;
 const num = (x) => Number(x) || 0;
+/* The fee as the server will save it (money.py): counted in cents, the percent part rounded half up. 1e-6 covers float error on a half cent. */
+const feeFor = (sold, shipping, pct, fixed) => (Math.round((Math.round(num(sold) * 100) + Math.round(num(shipping) * 100)) * num(pct) / 100 + 1e-6) + Math.round(num(fixed) * 100)) / 100;
 const safeUrl = (u) => /^https?:\/\//i.test(u || '');       // only ever link to http(s)
 
 /* ---------- tiny DOM helper: h('div', {class:'x', onclick: fn}, child, child...) ---------- */
@@ -295,7 +297,11 @@ function combo(listId, value, onChange) {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); if (menu.hidden) render(input.value); hi = Math.min(hi + 1, shown.length - 1); mark(); shown[hi] && shown[hi].el.scrollIntoView({ block: 'nearest' }); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); hi = Math.max(hi - 1, 0); mark(); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (menu.hidden) return; (shown[hi >= 0 ? hi : 0] || {}).run?.(); }
+    else if (e.key === 'Enter') {
+      e.preventDefault(); if (menu.hidden) return;
+      const typed = input.value.trim().toLowerCase();         // without arrow keys: the exact choice if there is one ("SATA", not "M.2 SATA")
+      (shown[hi >= 0 ? hi : Math.max(0, shown.findIndex((s) => s.el.textContent.toLowerCase() === typed))] || {}).run?.();
+    }
     else if (e.key === 'Escape') { setOpen(false); input.value = label(current); e.stopPropagation(); }
   });
   input.addEventListener('blur', () => { setOpen(false); input.value = label(current); });
@@ -695,7 +701,7 @@ async function viewItem(main, id) {
   async function addFiles(files) {
     files = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
     if (!files.length) return;
-    if (!item) { pending.push(...files); renderPhotos(); return; }
+    if (!item) { pending.push(...files); S.dirty = true; renderPhotos(); return; }     // not uploaded yet: ask before leaving the page
     await guard(async () => {
       let failed = '';
       try { await uploadPhotos(item.id, files); } catch (e) { failed = e.message; }
@@ -748,7 +754,7 @@ async function viewItem(main, id) {
       const problems = [];
       if (pending.length) { try { await uploadPhotos(created.id, pending); } catch (e) { problems.push('photos failed: ' + e.message); } }
       if (several.length > 1) { try { await api('POST', `/api/items/${created.id}/copies`, { serials: several.slice(1), other_cost: form.other_cost }); } catch (e) { problems.push('the others were not added: ' + e.message); } }
-      await loadMeta();
+      await loadMeta().catch(() => {});                // the item exists by now: an error here would leave the form up, and saving again adds it twice
       if (problems.length) toast('Item added, but ' + problems.join('; '), true); else toast(several.length > 1 ? `${several.length} entries added` : 'Item added');   // one message: a second toast would replace the first
       if (another) route(); else location.hash = `#/item/${created.id}`;
     });
@@ -1012,13 +1018,15 @@ async function openSaleModal(item, sale) {
 
   function recalc() {
     if (!manualFee) {
-      v.fee_amount = round2((num(v.sold_price) + num(v.shipping_charged)) * num(v.fee_pct) / 100 + num(v.fee_fixed));
+      v.fee_amount = feeFor(v.sold_price, v.shipping_charged, v.fee_pct, v.fee_fixed);
       feeIn.value = v.fee_amount;
     }
-    const net = num(v.sold_price) + num(v.shipping_charged) - num(v.fee_amount) - num(v.shipping_cost);
+    // an emptied fee total is calculated by the server, so show that amount and not "no fee"
+    const fee = v.fee_amount === '' ? feeFor(v.sold_price, v.shipping_charged, v.fee_pct, v.fee_fixed) : v.fee_amount;
+    const net = num(v.sold_price) + num(v.shipping_charged) - num(fee) - num(v.shipping_cost);
     const cost = num(item.total_cost) * num(v.quantity);
     const profit = net - cost;
-    out.fee.textContent = money(v.fee_amount); out.net.textContent = money(net);
+    out.fee.textContent = money(fee); out.net.textContent = money(net);
     out.profit.textContent = money(profit); out.profit.className = profit >= 0 ? 'good' : 'bad';
     out.profitLabel.textContent = item.cost == null ? 'Profit (no cost entered!)' : `Profit (after ${money(cost)} cost)`;
   }
