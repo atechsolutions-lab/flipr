@@ -449,7 +449,7 @@ async function viewInventory(main) {
     if (F.category && String(i.category_id) !== F.category) return false;
     if (F.check && !CHECKS[F.check][1](i)) return false;
     if (!q) return true;
-    const hay = [i.asset_tag, i.title, i.model, i.summary, i.serial, i.location, i.notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
+    const hay = [i.asset_tag, i.title, i.model, i.summary, i.serial, i.location, i.notes, i.listing_notes, i.category, i.condition, ...i.spec_text.map((s) => s.value)].join(' ').toLowerCase();
     return q.split(/\s+/).every((w) => hay.includes(w));
   }
 
@@ -609,12 +609,12 @@ async function viewItem(main, id) {
   const form = item ? {
     title: item.title, category_id: item.category_id, status: item.status, condition_id: item.condition_id,
     cost: item.cost ?? '', other_cost: item.other_cost ?? '', asking_price: item.asking_price ?? '', min_offer: item.min_offer ?? '', quantity: item.quantity,
-    serial: item.serial, location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '',
+    serial: item.serial, location: item.location || '', date_acquired: item.date_acquired || '', notes: item.notes || '', listing_notes: item.listing_notes || '',
     specs: { ...item.specs },
   } : {
     title: '', category_id: S.meta.categories.some((c) => c.id === lastCat) ? lastCat : S.meta.categories[0].id, status: S.meta.settings.default_status,
     condition_id: null, cost: '', other_cost: '', asking_price: '', min_offer: '', quantity: 1, serial: '', location: '',
-    date_acquired: today(), notes: '', specs: {},
+    date_acquired: today(), notes: '', listing_notes: '', specs: {},
   };
   const soldOut = !!item && fullySold(item);                // status then follows the sales, not this form
   const pending = [];                                       // photos chosen before the item exists
@@ -668,7 +668,8 @@ async function viewItem(main, id) {
       field(each('Lowest offer'), bind('min_offer', 'number', { step: 'any', min: 0 })),
       field('Location / shelf', bind('location')),
       field('Date acquired', bind('date_acquired', 'date', { required: !!form.date_acquired })),        // a date can be changed, not emptied
-      h('label', { class: 'f wide' }, 'Notes', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
+      h('label', { class: 'f wide' }, 'Listing notes (copied with the listing text)', h('textarea', { maxlength: '5000', oninput: (e) => { form.listing_notes = e.target.value; } }, form.listing_notes)),
+      h('label', { class: 'f wide' }, 'Internal notes (only for you, never copied)', h('textarea', { maxlength: '5000', oninput: (e) => { form.notes = e.target.value; } }, form.notes))));
 
   syncKind();
 

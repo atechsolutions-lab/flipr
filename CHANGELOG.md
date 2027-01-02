@@ -4,6 +4,13 @@ Versions follow MAJOR.MINOR.PATCH. The number lives in the `VERSION` file and is
 Bump it with each release: PATCH for fixes, MINOR for new features, MAJOR for changes that need action from you.
 Changes that touch the database add a migration (see `db.py`), so upgrading keeps your data.
 
+## 2.5.0
+The database gets one new column (schema 12); upgrading does it by itself and keeps a copy of the old database.
+### Added
+- Notes are now two fields: **Listing notes** are copied with "Copy listing text", **Internal notes** never are.
+  Notes you already had are now internal notes. Move the text that buyers should see to Listing notes.
+- Both are searchable, copied by "Add more like this", and have their own column in the CSV export and import. A "Notes" column in an older CSV file goes to Internal notes.
+
 ## 2.4.3
 Fixes from a check of the whole project. The database does not change.
 ### Fixed

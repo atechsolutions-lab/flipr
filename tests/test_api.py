@@ -925,3 +925,30 @@ def test_a_failed_restore_puts_the_photos_back(client, make_item, monkeypatch):
     monkeypatch.setattr(main.os, "rename", real)
     assert len(calls) == 2 and sorted(os.listdir(db.PHOTO_DIR)) == before
     assert client.get(f"/api/items/{it['id']}").status_code == 200
+
+
+# ---------------------------------------------------------------- listing notes and internal notes
+def test_listing_text_has_listing_notes_but_never_internal_notes(client, make_item):
+    it = make_item(title="Two notes", notes="paid too much", listing_notes="Small scratch on the lid")
+    text = client.get(f"/api/items/{it['id']}/listing-text").json()
+    assert text["body"].endswith("Small scratch on the lid") and "paid too much" not in str(text)
+    client.patch(f"/api/items/{it['id']}", json={"listing_notes": None})
+    after = client.get(f"/api/items/{it['id']}").json()
+    assert (after["notes"], after["listing_notes"]) == ("paid too much", None)
+    assert "paid too much" not in str(client.get(f"/api/items/{it['id']}/listing-text").json())
+
+
+def test_both_notes_survive_csv_export_and_import(client, make_item):
+    make_item(title="Notes in CSV", notes="inside", listing_notes="outside")
+    p = client.post("/api/import/preview", files={"file": ("e.csv", client.get("/api/export.csv").content, "text/csv")}).json()
+    target = dict(zip(p["headers"], p["suggested"]))
+    assert (target["Internal notes"], target["Listing notes"]) == ("notes", "listing_notes")
+    data = b"Title,Notes,Listing notes\nOld tracker row,private,public\n"
+    p = client.post("/api/import/preview", files={"file": ("o.csv", data, "text/csv")}).json()
+    assert p["suggested"] == ["title", "notes", "listing_notes"]
+    cat = client.get("/api/meta").json()["categories"][0]["id"]
+    r = client.post("/api/import", files={"file": ("o.csv", data, "text/csv")},
+                    data={"mapping": json.dumps(p["suggested"]), "default_category_id": str(cat), "dry_run": "0"}).json()
+    assert r["imported"] == 1
+    new = next(i for i in client.get("/api/items").json() if i["title"] == "Old tracker row")
+    assert (new["notes"], new["listing_notes"]) == ("private", "public")

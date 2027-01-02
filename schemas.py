@@ -38,7 +38,8 @@ class ItemCreate(Base):
     quantity: int = Field(default=1, ge=1, le=100_000)
     serial: ShortText = None
     location: ShortText = None
-    notes: LongText = None
+    notes: LongText = None                  # internal, never in the listing text
+    listing_notes: LongText = None          # copied with the listing text
     date_acquired: OptDate = None
     specs: dict[str, Any] = {}
 
@@ -56,7 +57,8 @@ class ItemUpdate(Base):
     quantity: Optional[Annotated[int, Field(ge=1, le=100_000)]] = None
     serial: ShortText = None
     location: ShortText = None
-    notes: LongText = None
+    notes: LongText = None                  # internal, never in the listing text
+    listing_notes: LongText = None          # copied with the listing text
     date_acquired: OptDate = None
     specs: Optional[dict[str, Any]] = None  # only the ones to change; null clears one
 

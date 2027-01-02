@@ -16,7 +16,7 @@ calculation. Responsive: works on desktop and phone.
 - **Partial-quantity sales:** sell 4 of 10 RAM sticks now and the rest later; stock and status follow automatically
 - Live fee, net proceeds and profit when recording a sale (money stored as whole cents — no rounding drift)
 - Dashboard: a list of what needs attention (no cost, no photos...), stock value and what is listed now, monthly sales/profit, oldest unsold, per-platform totals
-- "Copy listing text" and "✨ Auto" title from the specs
+- "Copy listing text" (with your listing notes; internal notes stay private) and "✨ Auto" title from the specs
 - CSV export (opens correctly in Excel, accents included); optional password; installable as a phone home-screen app
 - One SQLite file + a photos folder. Changes to an item save by themselves (with an undo); a new item is added when you press Save.
 

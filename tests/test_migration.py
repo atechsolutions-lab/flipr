@@ -184,3 +184,25 @@ def test_v10_database_gets_other_costs_and_keeps_listings(tmp_path, monkeypatch)
     assert [tuple(r) for r in conn.execute("SELECT cost_cents, other_cost_cents FROM items ORDER BY id")] == [(5000, None), (None, None)]
     assert [r[0] for r in conn.execute("SELECT active FROM listings ORDER BY item_id")] == [1, 0]
     conn.close()
+
+
+def test_v11_notes_become_internal_notes(tmp_path, monkeypatch):
+    """v12: the old notes stay where they are (internal) and the new listing notes start empty."""
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "inventory.db"))
+    monkeypatch.setattr(db, "PHOTO_DIR", str(tmp_path / "photos"))
+    db.init_db()
+    raw = sqlite3.connect(db.DB_PATH)
+    raw.execute("ALTER TABLE items DROP COLUMN listing_notes")               # make it look like v11
+    raw.execute("INSERT INTO items (id, title, category_id, notes) VALUES (1, 'Old', 1, 'private')")
+    raw.execute("PRAGMA user_version = 11")
+    raw.commit()
+    raw.close()
+
+    db.init_db()
+
+    assert (tmp_path / "inventory.db.v11.bak").exists()
+    conn = db.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert tuple(conn.execute("SELECT notes, listing_notes FROM items").fetchone()) == ("private", None)
+    conn.close()

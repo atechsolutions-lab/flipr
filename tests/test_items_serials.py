@@ -55,13 +55,13 @@ def test_switching_a_category_never_loses_anything(client):
 # ---------------------------------------------------------------- "Add more like this"
 def test_copies_share_the_details_but_have_their_own_tag_and_serial(client, laptop, make_item):
     key, gb16 = _options(client, laptop, "RAM", "16GB")
-    src = make_item(title="Copy me", serial="CP-0", specs={key: gb16}, status="ready", location="Shelf 2", notes="clean", cost=100)
+    src = make_item(title="Copy me", serial="CP-0", specs={key: gb16}, status="ready", location="Shelf 2", notes="clean", listing_notes="for buyers", cost=100)
     r = client.post(f"/api/items/{src['id']}/copies", json={"serials": ["CP-1", " CP-2 ", ""], "cost": 90, "date_acquired": "2026-12-01"})
     assert r.status_code == 200, r.text
     made = [_get(client, i) for i in r.json()["ids"]]
     assert [i["serial"] for i in made] == ["CP-1", "CP-2", ""] and len({i["asset_tag"] for i in [src, *made]}) == 4
     for i in made:
-        assert (i["title"], i["specs"], i["status"], i["location"], i["notes"], i["asking_price"]) == ("Copy me", src["specs"], "ready", "Shelf 2", "clean", 200)
+        assert (i["title"], i["specs"], i["status"], i["location"], i["notes"], i["listing_notes"], i["asking_price"]) == ("Copy me", src["specs"], "ready", "Shelf 2", "clean", "for buyers", 200)
         assert (i["cost"], i["date_acquired"], i["quantity"], i["sales"], i["listings"]) == (90, "2026-12-01", 1, [], [])
     client.patch(f"/api/items/{made[0]['id']}", json={"asking_price": 150})              # each one stands on its own afterwards
     assert _get(client, src["id"])["asking_price"] == 200

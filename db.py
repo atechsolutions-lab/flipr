@@ -2,7 +2,8 @@
 
 Kept deliberately simple and linear: plain sqlite3, no ORM.
 Schema version is stored in PRAGMA user_version (SCHEMA_VERSION below = current). v2 money in cents + many sales per item, v3 shared field library,
-v4 archivable platforms, v5 settings table, v6 asset tags, v7-v9 units inside items, v10 no more units: one laptop = one item.
+v4 archivable platforms, v5 settings table, v6 asset tags, v7-v9 units inside items, v10 no more units: one laptop = one item,
+v11 other costs, v12 listing notes.
 """
 import json
 import os
@@ -16,7 +17,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspa
 DB_PATH = os.path.join(DATA_DIR, "inventory.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 STATUSES = ["acquired", "ready", "listed", "sold", "shipped", "removed"]
 MANUAL_STATUSES = ["acquired", "ready", "listed", "removed"]   # sold/shipped are set by recording sales
 FIELD_TYPES = ["dropdown", "text", "number", "yesno"]
@@ -91,7 +92,8 @@ TABLES = {
             quantity        INTEGER NOT NULL DEFAULT 1,   -- pieces acquired (remaining = quantity - pieces sold); always 1 when the category has track_units
             serial          TEXT,
             location        TEXT,
-            notes           TEXT,
+            notes           TEXT,           -- internal notes: never part of the listing text
+            listing_notes   TEXT,           -- for the buyer: copied with the listing text
             date_acquired   TEXT,
             specs           TEXT NOT NULL DEFAULT '{{}}', -- JSON {{field key: value}}; dropdowns store option ids
             created_at      TEXT NOT NULL DEFAULT (datetime('now')),
@@ -290,6 +292,8 @@ def init_db():
                 migrate_v9_to_v10(raw)
             if version < 11:
                 migrate_v10_to_v11(raw)
+            if version < 12:
+                migrate_v11_to_v12(raw)
     finally:
         raw.close()
 
@@ -577,6 +581,15 @@ def migrate_v10_to_v11(conn):
         conn.execute("ALTER TABLE items ADD COLUMN other_cost_cents INTEGER")
     conn.execute("UPDATE listings SET active = 1 WHERE item_id IN (SELECT id FROM items WHERE status IN ('sold', 'shipped'))")
     conn.execute("PRAGMA user_version = 11")
+    conn.commit()
+
+
+def migrate_v11_to_v12(conn):
+    """v12 splits the notes in two. What was written so far stays in `notes` (internal), so nothing private ends up in a listing."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
+    if "listing_notes" not in cols:                     # an upgrade from v1 already built the table with it
+        conn.execute("ALTER TABLE items ADD COLUMN listing_notes TEXT")
+    conn.execute("PRAGMA user_version = 12")
     conn.commit()
 
 

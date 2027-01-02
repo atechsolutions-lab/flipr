@@ -26,7 +26,8 @@ SYNONYMS = {
     "serial": ["serial", "serialnumber", "sn", "serialno"],
     "location": ["location", "bin", "shelf", "storage"],
     "date_acquired": ["dateacquired", "acquired", "date", "purchased", "datepurchased", "purchasedate"],
-    "notes": ["notes", "note", "comments", "comment", "remarks"],
+    "notes": ["notes", "note", "internalnotes", "internalnote", "comments", "comment", "remarks"],
+    "listing_notes": ["listingnotes", "listingnote"],
 }
 
 

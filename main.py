@@ -619,7 +619,7 @@ def build_item(conn, data, existing=None):
     when = data.get("date_acquired") or ex.get("date_acquired") or date.today()
     out = {
         "title": get("title"), "category_id": category_id, "condition_id": condition_id,
-        "quantity": quantity, "serial": get("serial"), "location": get("location"), "notes": get("notes"),
+        "quantity": quantity, "serial": get("serial"), "location": get("location"), "notes": get("notes"), "listing_notes": get("listing_notes"),
         "date_acquired": when.isoformat() if hasattr(when, "isoformat") else when,
         "specs": sanitize_specs(conn, category_id, specs_in, sent),
     }
@@ -754,7 +754,7 @@ def add_copies(item_id: int, body: sc.CopiesIn):
             if there:
                 raise HTTPException(409, f"Serial number {x} is already in stock as {there['asset_tag']}.")
         row = {k: src[k] for k in ("title", "category_id", "condition_id", "cost_cents", "asking_cents", "min_offer_cents", "location",
-                                   "notes", "date_acquired", "specs")}
+                                   "notes", "listing_notes", "date_acquired", "specs")}
         row["status"] = src["status"] if src["status"] in OPEN_STATUSES else get_settings(conn)["default_status"]
         if "cost" in body.model_fields_set:
             row["cost_cents"] = to_cents(body.cost)
@@ -945,8 +945,8 @@ def listing_text(item_id: int):
     if it["condition"]:
         lines.append(f"Condition: {it['condition']}")
     lines += [f"{s['label']}: {s['value']}" for s in it["spec_text"]]
-    if it["notes"]:
-        lines += ["", it["notes"]]
+    if it["listing_notes"]:                # it["notes"] are internal: they stay out
+        lines += ["", it["listing_notes"]]
     return {"title": it["title"], "body": "\n".join(lines)}
 
 
@@ -1274,7 +1274,7 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["ID", "Asset tag", "Title", "Category", "Status", "Condition", "Qty", "Units sold", "Remaining", "Cost each", "Other costs each", "Asking each",
-                "Min offer", "Serial", "Location", "Date acquired", "Notes", "Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Profit"]
+                "Min offer", "Serial", "Location", "Date acquired", "Internal notes", "Listing notes", "Total sold", "Shipping paid by buyer", "Fees", "Shipping cost", "Profit"]
                + [csv_safe(label) for label in field_labels])
     for i in items:
         sold = i["sales"]
@@ -1284,7 +1284,7 @@ def export_csv():
                     i["other_cost"] if i["other_cost"] is not None else "",
                     i["asking_price"] if i["asking_price"] is not None else "", i["min_offer"] if i["min_offer"] is not None else "",
                     csv_safe(i["serial"]), csv_safe(i["location"]), i["date_acquired"] or "",
-                    csv_safe(i["notes"]),
+                    csv_safe(i["notes"]), csv_safe(i["listing_notes"]),
                     round(sum(s["sold_price"] for s in sold), 2) if sold else "",
                     round(sum(s["shipping_charged"] for s in sold), 2) if sold else "",
                     round(sum(s["fee_amount"] for s in sold), 2) if sold else "",
@@ -1316,7 +1316,7 @@ MAX_IMPORT_BYTES = 10 * 1024 * 1024
 BASE_TARGETS = [("title", "Title"), ("asset_tag", "Asset tag"), ("category", "Category"), ("status", "Status"), ("condition", "Condition"),
                 ("quantity", "Quantity"), ("units_sold", "Units already sold (taken off the quantity)"), ("cost", "Cost each"), ("other_cost", "Other costs each"), ("asking_price", "Asking price each"),
                 ("min_offer", "Min offer each"), ("serial", "Serial"), ("location", "Location"),
-                ("date_acquired", "Date acquired"), ("notes", "Notes")]
+                ("date_acquired", "Date acquired"), ("notes", "Internal notes"), ("listing_notes", "Listing notes")]
 MAX_PER_ROW = 500                                              # most laptops one row can stand for
 MAX_REPORTED = 50                                              # per-row problems listed in the report; the rest are only counted
 
@@ -1473,7 +1473,7 @@ def run_import(conn, data, numbers, mapping, default_category_id):
                 title=title, asset_tag=cell("asset_tag") if k == 0 else None, category_id=category_id, status=status, condition_id=condition_id,
                 cost=ci.parse_number(cell("cost"), "Cost"), other_cost=ci.parse_number(cell("other_cost"), "Other costs"), asking_price=ci.parse_number(cell("asking_price"), "Asking price"),
                 min_offer=ci.parse_number(cell("min_offer"), "Min offer"), quantity=quantity,
-                serial=x, location=cell("location"), notes=cell("notes"), date_acquired=ci.parse_date(cell("date_acquired")),
+                serial=x, location=cell("location"), notes=cell("notes"), listing_notes=cell("listing_notes"), date_acquired=ci.parse_date(cell("date_acquired")),
                 specs=specs) for k, x in enumerate(new)]                     # the row's tag goes to its first laptop
             for body in bodies:
                 insert_item(conn, body)
